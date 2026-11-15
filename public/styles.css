@@ -722,7 +722,7 @@ button {
 
 .table-head-batch,
 .table-row-batch {
-  grid-template-columns: 1.1fr 1fr 1fr 1fr 120px;
+  grid-template-columns: minmax(0, 1.15fr) repeat(3, minmax(0, 1fr)) minmax(0, 1.2fr) 110px;
 }
 
 .search-shell {
@@ -1796,7 +1796,7 @@ input[readonly] {
 
 .batch-row-grid {
   display: grid;
-  grid-template-columns: 1.15fr 1fr 1fr 1fr 110px;
+  grid-template-columns: minmax(0, 1.15fr) repeat(3, minmax(0, 1fr)) minmax(0, 1.2fr) 110px;
   gap: 10px;
   align-items: center;
 }
@@ -2228,6 +2228,19 @@ input[readonly] {
 
 .sidebar-logout-button {
   width: 100%;
+}
+
+#config-download-button:not(:disabled) {
+  background: var(--mint);
+  border-color: var(--mint);
+  color: #fff;
+}
+
+#config-download-button:not(:disabled):hover {
+  background: #18a98b;
+  border-color: #18a98b;
+  color: #fff;
+  box-shadow: 0 12px 24px rgba(32, 195, 161, 0.2);
 }
 
 .configuration-dsskey-button {

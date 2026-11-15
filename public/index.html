@@ -161,6 +161,36 @@
               </div>
             </div>
 
+            <section class="insight-card drawer-tool-card">
+              <div class="drawer-tool-head">
+                <span class="eyebrow">Site Tool</span>
+                <strong>Create Site First</strong>
+              </div>
+              <label class="field">
+                <span>Create New Site Name</span>
+                <input id="batch-site-create-name" name="batchSiteCreateName" type="text" placeholder="Optional new child site name" maxlength="128">
+                <small id="batch-site-create-note" class="field-note">Create a child site under Nimbus and automatically select it for all devices in this batch.</small>
+              </label>
+              <div class="drawer-tool-actions">
+                <button id="batch-site-create-button" class="primary-button" type="button">Create</button>
+              </div>
+              <section id="batch-site-create-response-panel" class="response hidden" aria-live="polite">
+                <div id="batch-site-create-response-badge" class="response-badge">Pending</div>
+                <p id="batch-site-create-response-message" class="response-message"></p>
+              </section>
+            </section>
+
+            <section class="insight-card drawer-tool-card">
+              <div class="drawer-tool-head">
+                <span class="eyebrow">SIP Tool</span>
+                <strong>Create SIP Accounts</strong>
+              </div>
+              <p>Create accounts for the selected site. New accounts are selected for unassigned devices in order. Click the SIP list in any row to review, change, or clear its account.</p>
+              <div class="drawer-tool-actions">
+                <button id="batch-account-add-button" class="primary-button" type="button">+ SIP Accounts</button>
+              </div>
+            </section>
+
             <div class="batch-toolbar-card">
               <div class="batch-toolbar-top">
                 <div class="batch-toolbar-columns">
@@ -220,6 +250,7 @@
                 <span>MAC</span>
                 <span>Serial</span>
                 <span>Model</span>
+                <span>SIP</span>
                 <span>Action</span>
               </div>
               <form id="batch-form" class="batch-table-form" novalidate>
@@ -419,7 +450,7 @@
                   <div class="configuration-controls-sticky">
                     <div class="configuration-actions">
                       <button id="config-generate-button" class="primary-button" type="button">Generate Preview</button>
-                      <button id="config-download-button" class="secondary-button" type="button">Download CFG</button>
+                      <button id="config-download-button" class="secondary-button" type="button" disabled>Download CFG</button>
                       <button id="config-template-button" class="ghost-button" type="button">Download CFG Temp</button>
                       <button id="config-w70b-add" class="ghost-button" type="button">Add W70B Account</button>
                       <button id="config-dsskey-toggle" class="ghost-button configuration-dsskey-button" type="button">Dsskey</button>

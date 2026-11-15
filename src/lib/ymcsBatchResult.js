@@ -187,6 +187,11 @@ export function mapBatchMessage(result) {
   const summary = summarizeBatchResult(result);
   const errorDetails = getBatchErrorDetails(result?.payload);
 
+  if (result?.payload?.createdCount != null) {
+    const message = `${result.payload.createdCount} devices created, ${result.payload.boundCount || 0} SIP accounts bound, ${summary.failureCount} rows need attention.`;
+    return errorDetails.length > 0 ? `${message} ${errorDetails.join(" | ")}` : message;
+  }
+
   if (summary.total > 0 && summary.ok) {
     return `${summary.successCount} devices created successfully.`;
   }

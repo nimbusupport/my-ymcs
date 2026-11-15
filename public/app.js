@@ -64,6 +64,14 @@ const siteCreateResponsePanel = document.querySelector("#site-create-response-pa
 const siteCreateResponseBadge = document.querySelector("#site-create-response-badge");
 const siteCreateResponseMessage = document.querySelector("#site-create-response-message");
 const deviceSiteCreateNote = document.querySelector("#device-site-create-note");
+const batchSiteCreateNameInput = document.querySelector("#batch-site-create-name");
+const batchSiteCreateButton = document.querySelector("#batch-site-create-button");
+const batchSiteCreateResponsePanel = document.querySelector("#batch-site-create-response-panel");
+const batchSiteCreateResponseBadge = document.querySelector("#batch-site-create-response-badge");
+const batchSiteCreateResponseMessage = document.querySelector("#batch-site-create-response-message");
+const batchSiteCreateNote = document.querySelector("#batch-site-create-note");
+const batchAccountAddButton = document.querySelector("#batch-account-add-button");
+let batchCreatedAccountIds = [];
 const deviceAccountRows = document.querySelector("#device-account-rows");
 const deviceAccountAddRowButton = document.querySelector("#device-account-row-add-button");
 const deviceAccountAddButton = document.querySelector("#device-account-add-button");
@@ -643,6 +651,8 @@ function createConfigurationField(label, controlMarkup) {
 function createConfigurationDssRow(initialValues = {}) {
   const row = document.createElement("div");
   row.className = "configuration-row configuration-dss-grid";
+  const defaultValue = String(Math.max(199, ...Array.from(configDsskeyRows.children, (item) => Number(item.dataset.defaultValue) || 199)) + 1);
+  row.dataset.defaultValue = defaultValue;
 
   const lineOptions = Array.from({ length: 10 }, (_, index) => {
     const value = String(index + 1);
@@ -651,8 +661,8 @@ function createConfigurationDssRow(initialValues = {}) {
   }).join("");
 
   row.innerHTML = `
-    ${createConfigurationField("Value", `<input data-config-dss-value type="text" inputmode="numeric" value="${escapeHtml(initialValues.value || "")}" placeholder="201">`)}
-    ${createConfigurationField("Label", `<input data-config-dss-label type="text" value="${escapeHtml(initialValues.label || "")}" placeholder="201">`)}
+    ${createConfigurationField("Value", `<input data-config-dss-value type="text" inputmode="numeric" value="${escapeHtml(initialValues.value ?? defaultValue)}" placeholder="200">`)}
+    ${createConfigurationField("Label", `<input data-config-dss-label type="text" value="${escapeHtml(initialValues.label || "")}" placeholder="Name">`)}
     ${createConfigurationField("Line", `<select data-config-dss-line>${lineOptions}</select>`)}
     ${createConfigurationField("Extension", `<input data-config-dss-extension type="text" value="${escapeHtml(initialValues.extension || "**")}" placeholder="**">`)}
     <button type="button" class="row-remove">Remove</button>
@@ -688,10 +698,6 @@ function createConfigurationW70bRow(initialValues = {}) {
 }
 
 function ensureConfigurationStarterRows() {
-  if (!configDsskeyRows.children.length) {
-    configDsskeyRows.append(createConfigurationDssRow());
-  }
-
   if (!configW70bRows.children.length) {
     configW70bRows.append(createConfigurationW70bRow());
   }
@@ -907,7 +913,7 @@ function initializeConfigurationTool() {
     if (configurationDssExpanded && !configDsskeyRows.children.length) {
       configDsskeyRows.append(createConfigurationDssRow());
     }
-    syncConfigurationMode();
+    updateConfigurationPreview();
   });
 
   configDsskeyAddButton.addEventListener("click", () => {
@@ -935,6 +941,7 @@ function resetAppState() {
   batchSiteActiveIndex = -1;
   sipAccountSiteActiveIndex = -1;
   batchRowSequence = 0;
+  batchCreatedAccountIds = [];
   searchResultItems = [];
   activeStatusFilter = "all";
   appInitialized = false;
@@ -1063,19 +1070,12 @@ function isSiteCreationRestrictedUser() {
 }
 
 function syncSiteCreationAccess() {
-  if (!siteCreateButton && !siteCreateNameInput) {
-    return;
-  }
-
   const restricted = isSiteCreationRestrictedUser();
-  if (siteCreateButton) {
-    siteCreateButton.disabled = restricted;
-    siteCreateButton.title = restricted ? "This account cannot create sites." : "";
-  }
-
-  if (siteCreateNameInput) {
-    siteCreateNameInput.disabled = restricted;
-    siteCreateNameInput.title = restricted ? "This account cannot create sites." : "";
+  for (const control of [siteCreateButton, siteCreateNameInput, batchSiteCreateButton, batchSiteCreateNameInput]) {
+    if (control) {
+      control.disabled = restricted;
+      control.title = restricted ? "This account cannot create sites." : "";
+    }
   }
 }
 
@@ -1128,6 +1128,12 @@ function applyLockedSiteScopeToInputs() {
     deviceSiteCreateNote.textContent = isSiteCreationRestrictedUser()
       ? "This account cannot create sites."
       : `Optional. If filled, the app will create this child site under ${lockedSite.name} and then add the device there.`;
+  }
+
+  if (batchSiteCreateNote) {
+    batchSiteCreateNote.textContent = isSiteCreationRestrictedUser()
+      ? "This account cannot create sites."
+      : `Create a child site under ${lockedSite?.name || "Nimbus"} and automatically select it for all devices in this batch.`;
   }
 
   syncSiteCreationAccess();
@@ -2080,6 +2086,7 @@ function mergeAccountItem(item) {
   setCounterText(accountsTotalCount, accountItems.length);
   applyAccountsFilter();
   renderAllDeviceAccountMenus();
+  refreshBatchAccountSelects();
 }
 
 function buildSipAccountPayload() {
@@ -2332,12 +2339,18 @@ function applyModelSelectionToBatchRow(row, selection) {
 function hasBatchRowContent(row) {
   const inputs = getBatchRowInputs(row);
   return Boolean(
-    inputs.name?.value.trim()
+    hasBatchRowNameContent(row)
     || inputs.mac?.value.trim()
     || inputs.sn?.value.trim()
     || inputs.model?.value.trim()
     || inputs.modelId?.value.trim()
+    || row.querySelector("[data-batch-account]")?.value
   );
+}
+
+function hasBatchRowNameContent(row) {
+  const name = row.querySelector("[name='name']")?.value.trim();
+  return Boolean(name && (row.dataset.nameEdited === "true" || name !== row.dataset.defaultName));
 }
 
 function setBatchInputValidity(input, isInvalid) {
@@ -2565,7 +2578,8 @@ function rebuildBatchRows(items = [], options = {}) {
       name: item.name,
       mac: item.mac,
       sn: item.sn,
-      modelId: item.modelInput || item.modelId
+      modelId: item.modelInput || item.modelId,
+      sipBindings: item.sipBindings
     });
     if (highlightIndexes.has(index)) {
       row.classList.add("batch-row-invalid");
@@ -2605,10 +2619,12 @@ function createBatchRow(initialValues = {}) {
   row.className = "batch-row";
   row.dataset.rowId = String(batchRowSequence);
   const initialModelValue = initialValues.modelInput || initialValues.modelId || "";
+  const nextDefaultName = String(Math.max(199, ...Array.from(batchRows.children, (item) => Number(item.dataset.defaultName) || 199)) + 1);
+  row.dataset.defaultName = nextDefaultName;
 
   row.innerHTML = `
     <div class="batch-row-grid">
-      <input type="text" name="name" placeholder="Device name" value="${escapeHtml(initialValues.name || "")}">
+      <input type="text" name="name" placeholder="Device name" value="${escapeHtml(initialValues.name || nextDefaultName)}">
       <input type="text" name="mac" placeholder="MAC" value="${escapeHtml(initialValues.mac || "")}">
       <input type="text" name="sn" placeholder="Serial number" value="${escapeHtml(initialValues.sn || "")}">
       <div class="combo batch-model-combo">
@@ -2627,12 +2643,33 @@ function createBatchRow(initialValues = {}) {
         </div>
         <div class="combo-menu hidden" data-batch-model-menu role="listbox"></div>
       </div>
+      <select data-batch-account aria-label="SIP account for device">
+        <option value="">No SIP account</option>
+      </select>
       <button type="button" class="row-remove">Remove</button>
     </div>
   `;
 
   bindBatchModelCombo(row);
-  row.addEventListener("input", () => {
+  const accountSelect = row.querySelector("[data-batch-account]");
+  renderBatchAccountSelect(row, initialValues.sipBindings?.[0]?.accountId || "");
+  if (!Array.isArray(initialValues.sipBindings)) {
+    assignNextBatchAccount(row);
+  } else {
+    row.dataset.accountEdited = "true";
+  }
+  accountSelect.addEventListener("change", () => {
+    row.dataset.accountEdited = "true";
+  });
+  accountSelect.addEventListener("focus", () => {
+    void loadAccounts().catch((error) => {
+      setResponseState(batchResponsePanel, batchResponseBadge, batchResponseMessage, false, error.message || "Unable to load SIP accounts.");
+    });
+  });
+  row.addEventListener("input", (event) => {
+    if (event.target.name === "name") {
+      row.dataset.nameEdited = "true";
+    }
     validateBatchRows();
     updateBatchReadyCount();
   });
@@ -2645,6 +2682,8 @@ function createBatchRow(initialValues = {}) {
       row.querySelectorAll("input").forEach((input) => {
         input.value = "";
       });
+      accountSelect.value = "";
+      row.dataset.accountEdited = "true";
       hideBatchModelMenu(row);
       clearBatchRowValidation(row);
     } else {
@@ -2666,16 +2705,49 @@ function getSelectedBatchSiteId() {
   return selectedBatchSiteIdInput.value.trim() || batchSiteInput.value.trim();
 }
 
+function renderBatchAccountSelect(row, selectedId = row.querySelector("[data-batch-account]")?.value || "") {
+  const select = row.querySelector("[data-batch-account]");
+  if (!select) return;
+  select.innerHTML = '<option value="">No SIP account</option>' + accountItems.map((item) => (
+    `<option value="${escapeHtml(item.id)}">${escapeHtml(getAccountDisplayValue(item))}</option>`
+  )).join("");
+  if (selectedId && !accountItems.some((item) => String(item.id) === String(selectedId))) {
+    const option = document.createElement("option");
+    option.value = selectedId;
+    option.textContent = selectedId;
+    select.append(option);
+  }
+  select.value = selectedId;
+}
+
+function assignNextBatchAccount(row) {
+  const select = row.querySelector("[data-batch-account]");
+  if (!select || select.value || row.dataset.accountEdited === "true") return;
+  const usedIds = new Set(Array.from(batchRows.querySelectorAll("[data-batch-account]"), (item) => item.value));
+  const siteId = getSelectedBatchSiteId();
+  const nextId = batchCreatedAccountIds.find((id) => !usedIds.has(id)
+    && accountItems.some((item) => String(item.id) === id && String(item.siteId) === siteId));
+  if (nextId) renderBatchAccountSelect(row, nextId);
+}
+
+function refreshBatchAccountSelects() {
+  batchRows.querySelectorAll(".batch-row").forEach((row) => renderBatchAccountSelect(row));
+}
+
 function getBatchPayload() {
   const sharedSiteId = getSelectedBatchSiteId();
   return Array.from(batchRows.querySelectorAll(".batch-row"))
+    .filter(hasBatchRowContent)
     .map((row) => ({
       name: row.querySelector("[name='name']").value.trim(),
       mac: row.querySelector("[name='mac']").value.trim(),
       sn: row.querySelector("[name='sn']").value.trim(),
       modelInput: row.querySelector("[name='modelId']").value.trim()
         || resolveBatchModelValue(row.querySelector("[data-batch-model-input]")?.value.trim() || ""),
-      siteId: sharedSiteId
+      siteId: sharedSiteId,
+      sipBindings: row.querySelector("[data-batch-account]").value
+        ? [{ accountId: row.querySelector("[data-batch-account]").value, lineId: 1, accountType: 0 }]
+        : []
     }))
     .filter((item) => item.name || item.mac || item.sn || item.modelInput);
 }
@@ -2693,6 +2765,7 @@ function resetBatchForm(options = {}) {
   const preserveSiteSelection = options.preserveSiteSelection === true;
   const preserveAutoModel = options.preserveAutoModel === true;
   const keepResponseMessage = options.keepResponseMessage === true;
+  if (!preserveSiteSelection) batchCreatedAccountIds = [];
   if (!preserveAutoModel) {
     hideMenu(batchModelAutoMenu, batchModelAutoInput);
     batchModelAutoActiveIndex = -1;
@@ -2709,7 +2782,9 @@ function resetBatchForm(options = {}) {
   syncBatchRowCountInput();
   if (!keepResponseMessage) {
     resetResponseState(batchResponsePanel, batchResponseMessage);
+    resetResponseState(batchSiteCreateResponsePanel, batchSiteCreateResponseMessage);
   }
+  batchSiteCreateNameInput.value = "";
   updateBatchReadyCount();
 }
 
@@ -2836,12 +2911,7 @@ function bindBatchModelCombo(row) {
 }
 
 function hasPendingBatchDraft() {
-  return Array.from(batchRows.querySelectorAll(".batch-row")).some((row) => (
-    row.querySelector("[name='name']")?.value.trim() ||
-    row.querySelector("[name='mac']")?.value.trim() ||
-    row.querySelector("[name='sn']")?.value.trim() ||
-    row.querySelector("[data-batch-model-input]")?.value.trim()
-  ));
+  return Array.from(batchRows.querySelectorAll(".batch-row")).some(hasBatchRowContent);
 }
 
 async function requestViewChange(view) {
@@ -3309,6 +3379,7 @@ async function loadAccounts(query = "", options = {}) {
 
   filteredAccountItems = getFilteredAccountItems(query);
   renderAllDeviceAccountMenus();
+  refreshBatchAccountSelects();
   applyAccountsFilter();
 }
 
@@ -3671,6 +3742,20 @@ deviceAccountAddButton.addEventListener("click", async () => {
   });
 });
 
+batchAccountAddButton.addEventListener("click", async () => {
+  try {
+    await loadSites();
+    const siteId = getSelectedBatchSiteId();
+    if (!siteId) {
+      setResponseState(batchResponsePanel, batchResponseBadge, batchResponseMessage, false, "Create or choose a site before adding SIP accounts.");
+      return;
+    }
+    openSipAccountModal({ source: "multiple", siteId });
+  } catch (error) {
+    setResponseState(batchResponsePanel, batchResponseBadge, batchResponseMessage, false, error.message || "Unable to load sites.");
+  }
+});
+
 accountsAddButton.addEventListener("click", async () => {
   await loadSites();
   openSipAccountModal({
@@ -3693,82 +3778,107 @@ accountsRefreshButton.addEventListener("click", async () => {
   }
 });
 
-siteCreateButton?.addEventListener("click", async () => {
-  if (isSiteCreationRestrictedUser()) {
-    setResponseState(
-      siteCreateResponsePanel,
-      siteCreateResponseBadge,
-      siteCreateResponseMessage,
-      false,
-      "This account cannot create sites."
-    );
-    syncSiteCreationAccess();
-    return;
-  }
-
-  const name = siteCreateNameInput?.value.trim() || "";
-
-  if (!name) {
-    setResponseState(
-      siteCreateResponsePanel,
-      siteCreateResponseBadge,
-      siteCreateResponseMessage,
-      false,
-      "Enter a site name before creating it."
-    );
-    return;
-  }
-
-  siteCreateButton.disabled = true;
-  siteCreateButton.textContent = "Creating...";
-
-  try {
-    const response = await apiFetch("/api/sites", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        name
-      })
-    });
-    const data = await readJsonResponse(response);
-
-    if (!response.ok || !data.ok) {
-      throw new Error(data.message || "Site creation failed. If the server was already running, restart it so the new /api/sites route is available.");
+function bindSiteCreation({
+  siteCreateNameInput,
+  siteCreateButton,
+  siteCreateResponsePanel,
+  siteCreateResponseBadge,
+  siteCreateResponseMessage,
+  batchContext
+}) {
+  siteCreateButton?.addEventListener("click", async () => {
+    if (isSiteCreationRestrictedUser()) {
+      setResponseState(
+        siteCreateResponsePanel,
+        siteCreateResponseBadge,
+        siteCreateResponseMessage,
+        false,
+        "This account cannot create sites."
+      );
+      syncSiteCreationAccess();
+      return;
     }
 
-    await loadSites("", { forceReload: true });
+    const name = siteCreateNameInput?.value.trim() || "";
 
-    const createdSiteId = String(data?.site?.siteId || "").trim();
-    if (createdSiteId) {
-      applySiteSelection(siteInput, selectedSiteIdInput, createdSiteId);
-      setSipAccountSiteSelection(createdSiteId);
+    if (!name) {
+      setResponseState(
+        siteCreateResponsePanel,
+        siteCreateResponseBadge,
+        siteCreateResponseMessage,
+        false,
+        "Enter a site name before creating it."
+      );
+      return;
     }
 
-    siteCreateNameInput.value = "";
-    resetResponseState(responsePanel, responseMessage);
-    setResponseState(
-      siteCreateResponsePanel,
-      siteCreateResponseBadge,
-      siteCreateResponseMessage,
-      true,
-      data.message || "Site created successfully."
-    );
-  } catch (error) {
-    setResponseState(
-      siteCreateResponsePanel,
-      siteCreateResponseBadge,
-      siteCreateResponseMessage,
-      false,
-      error instanceof Error
-        ? error.message
-        : "Site creation failed. If the server was already running, restart it so the new /api/sites route is available."
-    );
-  } finally {
-    syncSiteCreationAccess();
-    siteCreateButton.textContent = "Create";
-  }
+    siteCreateButton.disabled = true;
+    siteCreateButton.textContent = "Creating...";
+
+    try {
+      const response = await apiFetch("/api/sites", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          name
+        })
+      });
+      const data = await readJsonResponse(response);
+
+      if (!response.ok || !data.ok) {
+        throw new Error(data.message || "Site creation failed. If the server was already running, restart it so the new /api/sites route is available.");
+      }
+
+      await loadSites("", { forceReload: true });
+
+      const createdSiteId = String(data?.site?.siteId || "").trim();
+      if (createdSiteId) {
+        if (batchContext) {
+          applySiteSelection(batchSiteInput, selectedBatchSiteIdInput, createdSiteId);
+          hideMenu(batchSiteMenu, batchSiteInput);
+          batchSiteActiveIndex = -1;
+        } else {
+          applySiteSelection(siteInput, selectedSiteIdInput, createdSiteId);
+          setSipAccountSiteSelection(createdSiteId);
+        }
+      }
+
+      siteCreateNameInput.value = "";
+      resetResponseState(batchContext ? batchResponsePanel : responsePanel, batchContext ? batchResponseMessage : responseMessage);
+      setResponseState(
+        siteCreateResponsePanel,
+        siteCreateResponseBadge,
+        siteCreateResponseMessage,
+        true,
+        data.message || "Site created successfully."
+      );
+    } catch (error) {
+      setResponseState(
+        siteCreateResponsePanel,
+        siteCreateResponseBadge,
+        siteCreateResponseMessage,
+        false,
+        error instanceof Error
+          ? error.message
+          : "Site creation failed. If the server was already running, restart it so the new /api/sites route is available."
+      );
+    } finally {
+      syncSiteCreationAccess();
+      siteCreateButton.textContent = "Create";
+    }
+  });
+}
+
+bindSiteCreation({ siteCreateNameInput, siteCreateButton, siteCreateResponsePanel, siteCreateResponseBadge, siteCreateResponseMessage, batchContext: false });
+bindSiteCreation({
+  siteCreateNameInput: batchSiteCreateNameInput,
+  siteCreateButton: batchSiteCreateButton,
+  siteCreateResponsePanel: batchSiteCreateResponsePanel,
+  siteCreateResponseBadge: batchSiteCreateResponseBadge,
+  siteCreateResponseMessage: batchSiteCreateResponseMessage,
+  batchContext: true
 });
 
 sipAccountCountSelect?.addEventListener("change", () => {
@@ -4068,6 +4178,16 @@ sipAccountForm.addEventListener("submit", async (event) => {
       .map((entry) => normalizeCreatedAccount(entry.payload, entry.requestBody))
       .filter((item) => item.id || item.username);
 
+    if (sipAccountModalContext.source === "multiple") {
+      createdAccounts.forEach((item) => {
+        if (item.id) mergeAccountItem(item);
+      });
+      batchCreatedAccountIds = [...new Set([...batchCreatedAccountIds, ...createdAccounts.map((item) => String(item.id || "")).filter(Boolean)])];
+      batchRows.querySelectorAll(".batch-row").forEach(assignNextBatchAccount);
+      validateBatchRows();
+      updateBatchReadyCount();
+    }
+
     if (createdAccounts.length > 1 || sipAccountPayloads.length > 1) {
       await loadAccounts("", { forceReload: true });
     } else if (createdAccounts[0]?.id) {
@@ -4109,6 +4229,8 @@ sipAccountForm.addEventListener("submit", async (event) => {
             ? `${data.message} The SIP account was created, but all ${MAX_DEVICE_ACCOUNT_BINDINGS} device lines are already in use.`
           : `${data.message} You can select it later from the SIP Account list.`
       );
+    } else if (sipAccountModalContext.source === "multiple") {
+      setResponseState(batchResponsePanel, batchResponseBadge, batchResponseMessage, true, `${data.message || "SIP accounts created successfully."} Review each device's SIP selection before saving.`);
     } else {
       setResponseState(accountsResponsePanel, accountsResponseBadge, accountsResponseMessage, true, data.message || "SIP account created successfully.");
     }
@@ -4124,7 +4246,7 @@ sipAccountForm.addEventListener("submit", async (event) => {
     );
   } finally {
     sipAccountSaveButton.disabled = false;
-    sipAccountSaveButton.textContent = sipAccountModalContext.source === "accounts" && normalizeSipAccountCount(sipAccountCountSelect?.value) > 1
+    sipAccountSaveButton.textContent = sipAccountModalContext.source !== "device" && normalizeSipAccountCount(sipAccountCountSelect?.value) > 1
       ? "Save SIP Accounts"
       : "Save SIP Account";
   }
@@ -4289,6 +4411,10 @@ async function submitBatchForm() {
     });
     const data = await response.json();
     setResponseState(batchResponsePanel, batchResponseBadge, batchResponseMessage, Boolean(data.ok), data.message || "Batch request completed.");
+    if (Array.isArray(data.createdRows)) {
+      const usedIds = new Set(data.createdRows.flatMap((index) => submittedDevices[index]?.sipBindings?.map((binding) => binding.accountId) || []));
+      batchCreatedAccountIds = batchCreatedAccountIds.filter((id) => !usedIds.has(id));
+    }
     if (data.ok) {
       resetBatchForm({
         preserveSiteSelection: true,
@@ -4299,8 +4425,10 @@ async function submitBatchForm() {
     } else {
       if (keepOnlyFailedBatchRows(submittedDevices, data.failedRows)) {
         validateBatchRows();
+      } else if (data.createdRows?.length > 0) {
+        resetBatchForm({ preserveSiteSelection: true, preserveAutoModel: true, keepResponseMessage: true });
       }
-      if (getBatchSuccessCount(data) > 0) {
+      if (getBatchSuccessCount(data) > 0 || data.createdRows?.length > 0) {
         await refreshSearchData();
       }
     }

@@ -1,4 +1,5 @@
 import dotenv from "dotenv";
+import { addBatchWithSipBindings } from "./lib/deviceBatchSip.js";
 import crypto from "crypto";
 import http from "http";
 import { readFileSync } from "fs";
@@ -1284,10 +1285,12 @@ async function addDeviceWithOptionalSipBinding(body, env) {
     };
   }
 
-  const bindResult = await bindAccountsToDeviceWithRetry({
-    deviceId,
-    accounts
-  }, env);
+  let bindResult;
+  try {
+    bindResult = await bindAccountsToDeviceWithRetry({ deviceId, accounts }, env);
+  } catch (error) {
+    bindResult = { ok: false, message: error instanceof Error ? error.message : "SIP account binding request failed." };
+  }
 
   if (isBindAccountsSuccessful(bindResult)) {
     return {
@@ -1333,9 +1336,13 @@ function remapBatchErrorEntries(entries, keptIndexes) {
 async function addDevicesWithDuplicateGuard(body, env) {
   const requestedDevices = Array.isArray(body?.devices) ? body.devices : [];
   const conflicts = await getExistingDeviceConflicts(requestedDevices, env);
+  const createBatch = (payload) => addBatchWithSipBindings(payload, env, {
+    addSingle: addDeviceWithOptionalSipBinding,
+    addBulk: addDevices
+  });
 
   if (conflicts.length === 0) {
-    return addDevices(body, env);
+    return createBatch(body);
   }
 
   const blockedIndexes = new Set(conflicts.map((conflict) => conflict.index));
@@ -1344,7 +1351,7 @@ async function addDevicesWithDuplicateGuard(body, env) {
     .filter((index) => !blockedIndexes.has(index));
   const devicesToCreate = keptIndexes.map((index) => requestedDevices[index]);
   const ymcsResult = devicesToCreate.length > 0
-    ? await addDevices({ ...body, devices: devicesToCreate }, env)
+    ? await createBatch({ ...body, devices: devicesToCreate })
     : null;
   const ymcsSummary = ymcsResult ? summarizeBatchResult(ymcsResult) : {
     successCount: 0,
@@ -1365,10 +1372,15 @@ async function addDevicesWithDuplicateGuard(body, env) {
       : 409,
     statusText: ymcsResult?.statusText || "Conflict",
     message: duplicateErrors[0]?.message || ymcsResult?.message || "Duplicate devices were blocked.",
+    createdRows: ymcsResult?.createdRows?.map((index) => keptIndexes[index]),
     payload: {
       total: requestedDevices.length,
       successCount: ymcsSummary.successCount,
       failureCount: duplicateErrors.length + ymcsSummary.failureCount,
+      ...(ymcsResult?.payload?.createdCount != null ? {
+        createdCount: ymcsResult.payload.createdCount,
+        boundCount: ymcsResult.payload.boundCount
+      } : {}),
       errors: [...duplicateErrors, ...ymcsErrors]
     },
     requestBody: requestedDevices
@@ -2014,7 +2026,7 @@ async function handleRequest(req, res) {
         items: []
       };
       const batchOk = isBatchSuccessful(result);
-      const failedRows = getBatchFailureRows(result);
+      const failedRows = getBatchFailureRows(result).filter((index) => !result.createdRows?.includes(index));
 
       sendJson(res, result.ok ? 200 : result.status || 502, {
         ...result,
