@@ -190,7 +190,8 @@ const MAX_SIP_ACCOUNT_ROWS = 100;
 const MAX_DEVICE_ACCOUNT_BINDINGS = 10;
 const siteCreationRestrictedEmails = new Set([
   "yosef@nimbusip.com",
-  "mustafa.h@nimbusip.com"
+  "mustafa.h@nimbusip.com",
+  "ibrahim@nimbusip.com"
 ]);
 
 let modelItems = [];

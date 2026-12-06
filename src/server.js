@@ -49,7 +49,8 @@ const sessionTtlMs = Number(process.env.SESSION_TTL_MS || 30 * 24 * 60 * 60 * 10
 const sessionCookieName = "ymcs_admin_session";
 const siteCreationRestrictedEmails = new Set([
   "yosef@nimbusip.com",
-  "mustafa.h@nimbusip.com"
+  "mustafa.h@nimbusip.com",
+  "ibrahim@nimbusip.com"
 ]);
 const userSiteScopeMap = parseUserSiteScopes(process.env.USER_SITE_SCOPES);
 const searchServerConfigs = parseSearchServers(process.env.YMCS_SEARCH_SERVERS);
