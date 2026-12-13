@@ -105,6 +105,22 @@ export function buildTemplateConfig() {
   return withHeader([[...TEMPLATE_ACCOUNT_CODEC_LINES, ...STATIC_LINES]]);
 }
 
+export function buildSiteConfig() {
+  return withHeader([STATIC_LINES, [
+    ...TEMPLATE_ACCOUNT_CODEC_LINES,
+    "account.1.codec.pcma.enable = 1",
+    "account.1.codec.g726_16.enable = 0",
+    "account.1.codec.g726_24.enable = 0",
+    "account.1.codec.g726_32.enable = 0",
+    "account.1.codec.g726_40.enable = 0",
+    "account.1.codec.ilbc.enable = 0",
+    "account.1.codec.opus.enable = 0",
+    "account.1.enable = 1",
+    "account.1.outbound_proxy_enable = 1",
+    "account.1.sip_server.1.expires = 600",
+  ]]);
+}
+
 export function validateConfigInput(state) {
   const errors = [];
   const domainPrefix = normalizeDomainPrefix(state.domainPrefix);

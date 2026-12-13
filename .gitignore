@@ -3,6 +3,7 @@
 !.env.example
 
 node_modules/
+.ymcs-site-configurations/
 
 Authentications.txt
 

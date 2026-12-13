@@ -1,5 +1,6 @@
 import dotenv from "dotenv";
 import { addBatchWithSipBindings } from "./lib/deviceBatchSip.js";
+import { createSiteProvisioning } from "./lib/siteProvisioning.js";
 import crypto from "crypto";
 import http from "http";
 import { readFileSync } from "fs";
@@ -54,6 +55,11 @@ const siteCreationRestrictedEmails = new Set([
 ]);
 const userSiteScopeMap = parseUserSiteScopes(process.env.USER_SITE_SCOPES);
 const searchServerConfigs = parseSearchServers(process.env.YMCS_SEARCH_SERVERS);
+const siteProvisioning = createSiteProvisioning({
+  directory: path.resolve(process.env.YMCS_SITE_CONFIGURATION_STATE_DIR
+    || path.join(__dirname, "..", ".ymcs-site-configurations")),
+  environments: [process.env, ...searchServerConfigs.map((server) => server.env)]
+});
 
 const contentTypes = new Map([
   [".html", "text/html; charset=UTF-8"],
@@ -1113,9 +1119,10 @@ async function createOrReuseDeviceSite(createSiteName, env, user) {
     throw new Error("The site was created, but YMCS did not return a site ID.");
   }
 
+  const configurationMessage = await siteProvisioning.registerSite(createdSite, env);
   return {
     site: createdSite,
-    message: `Created site "${createdSite.name}" under ${parentSite.name}.`,
+    message: `Created site "${createdSite.name}" under ${parentSite.name}. ${configurationMessage}`,
     reused: false
   };
 }
@@ -1966,6 +1973,9 @@ async function handleRequest(req, res) {
 
       const prepared = await prepareDeviceSiteAssignment(scopedBody, env, user);
       const result = await addDeviceWithOptionalSipBinding(prepared.body, env);
+      const configurationMessage = result.ok || result.deviceCreated
+        ? await siteProvisioning.configureAddedDevices([prepared.body], env)
+        : "";
       cachedDevices = {
         expiresAt: 0,
         items: []
@@ -1973,7 +1983,7 @@ async function handleRequest(req, res) {
       sendJson(res, result.ok || result.deviceCreated ? 200 : result.status || 502, {
         ...result,
         createdSite: prepared.createdSite,
-        message: [prepared.siteMessage, result.message].filter(Boolean).join(" ")
+        message: [prepared.siteMessage, result.message, configurationMessage].filter(Boolean).join(" ")
       });
     } catch (error) {
       sendJson(res, 400, {
@@ -2021,19 +2031,27 @@ async function handleRequest(req, res) {
     try {
       const user = getAuthUser(req);
       const body = applyUserSiteScopeToBatchPayload(await readJsonBody(req), user);
-      const result = await addDevicesWithDuplicateGuard(body, getYmcsEnvForUser(user));
+      const env = getYmcsEnvForUser(user);
+      const result = await addDevicesWithDuplicateGuard(body, env);
       cachedDevices = {
         expiresAt: 0,
         items: []
       };
       const batchOk = isBatchSuccessful(result);
       const failedRows = getBatchFailureRows(result).filter((index) => !result.createdRows?.includes(index));
+      const devices = body.devices || [];
+      const createdDevices = Array.isArray(result.createdRows)
+        ? result.createdRows.map((index) => devices[index])
+        : result.ok && summarizeBatchResult(result).successCount === devices.length - failedRows.length
+          ? devices.filter((_, index) => !failedRows.includes(index))
+          : [];
+      const configurationMessage = await siteProvisioning.configureAddedDevices(createdDevices, env);
 
       sendJson(res, result.ok ? 200 : result.status || 502, {
         ...result,
         ok: batchOk,
         failedRows,
-        message: mapBatchMessage(result)
+        message: [mapBatchMessage(result), configurationMessage].filter(Boolean).join(" ")
       });
     } catch (error) {
       sendJson(res, 400, {
@@ -2059,4 +2077,5 @@ const server = http.createServer((req, res) => {
 
 server.listen(port, () => {
   console.log(`YMCS device app running at http://localhost:${port}`);
+  siteProvisioning.start();
 });

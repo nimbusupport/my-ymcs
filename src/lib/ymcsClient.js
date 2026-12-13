@@ -6,6 +6,7 @@ const BATCH_DEVICE_API_PATH = "v2/dm/addDevices";
 const MODELS_API_PATH = "v2/dm/models";
 const LIST_SITES_API_PATH = "v2/dm/listSites";
 const ADD_SITE_API_PATH = "v2/dm/sites";
+const SITE_CONFIG_API_PATH = "v2/dm/siteConfigs";
 const LIST_DEVICES_API_PATH = "v2/dm/listDevices";
 const ADD_SIP_ACCOUNT_API_PATH = "v2/dm/sipAccounts";
 const LIST_ACCOUNTS_API_PATH = "v2/dm/listAccounts";
@@ -769,6 +770,93 @@ export async function addSite(input = {}, env = process.env) {
     payload,
     requestBody: request.body
   };
+}
+
+async function postSiteConfigurationRequest(apiPath, body, env) {
+  const fetchWithTimeout = (url, options) => fetch(url, {
+    ...options,
+    signal: AbortSignal.timeout(15_000)
+  });
+  const accessToken = await getAccessToken(env, fetchWithTimeout);
+  const request = buildAuthorizedRequest("POST", apiPath, env, { body, accessToken });
+  const response = await fetchWithTimeout(request.url, {
+    method: "POST",
+    headers: request.headers,
+    body: request.bodyJson || undefined
+  });
+  if (!response.ok) {
+    // YMCS errors may echo configuration content, including phone passwords.
+    await response.body?.cancel();
+    throw new Error(`YMCS ${apiPath} returned HTTP ${response.status}.`);
+  }
+  return parseYmcsPayload(await response.text());
+}
+
+export async function addSiteConfiguration({ siteId, modelId, name, content }, env) {
+  if (!siteId) {
+    throw new Error("A site ID is required for site configuration.");
+  }
+  const result = await postSiteConfigurationRequest(SITE_CONFIG_API_PATH, {
+    siteId,
+    ...(modelId ? { modelId } : {}),
+    name,
+    deviceType: 1,
+    content
+  }, env);
+  if (!result?.id) {
+    throw new Error("YMCS did not return a site configuration ID.");
+  }
+  return result.id;
+}
+
+export function pushSiteConfiguration(configId, env) {
+  return postSiteConfigurationRequest(`${SITE_CONFIG_API_PATH}/${encodeURIComponent(configId)}/push`, null, env);
+}
+
+async function listConfigurationItems(apiPath, limit, env, filter) {
+  const items = [];
+  let total;
+  do {
+    const page = await postSiteConfigurationRequest(apiPath, {
+      skip: items.length,
+      limit,
+      autoCount: items.length === 0,
+      ...(filter ? { filter } : {})
+    }, env);
+    if (!Array.isArray(page?.data)) {
+      throw new Error(`YMCS ${apiPath} did not return a list.`);
+    }
+    if (page.data.length === 0) {
+      break;
+    }
+    total ??= page.total;
+    items.push(...page.data);
+    if (total == null && page.data.length < limit) {
+      break;
+    }
+  } while (total == null || items.length < Number(total));
+  return items;
+}
+
+export async function findSiteConfiguration(siteId, modelId, name, env) {
+  const items = await listConfigurationItems("v2/dm/listSiteConfigs", 500, env);
+  return items.find((item) => item.siteId === siteId && item.name === name
+    && Number(item.deviceType) === 1 && (item.modelId || "") === (modelId || ""));
+}
+
+export async function listOnlineSitePhones(siteId, modelId, env) {
+  if (!siteId) {
+    throw new Error("A site ID is required to check online phones.");
+  }
+  const items = await listConfigurationItems(LIST_DEVICES_API_PATH, 100, env, {
+    siteId,
+    ...(modelId ? { modelId } : {}),
+    deviceType: 1,
+    deviceStatus: 1
+  });
+  return items.filter((item) => item.siteId === siteId && item.id
+    && (!modelId || item.modelId === modelId)
+    && ["online", "1"].includes(String(item.deviceStatus).toLowerCase()));
 }
 
 export async function listModels(input = {}, env = process.env) {
