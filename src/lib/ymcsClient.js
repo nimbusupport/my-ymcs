@@ -5,6 +5,7 @@ const DEVICE_API_PATH = "v2/dm/devices";
 const BATCH_DEVICE_API_PATH = "v2/dm/addDevices";
 const MODELS_API_PATH = "v2/dm/models";
 const LIST_SITES_API_PATH = "v2/dm/listSites";
+const SITE_PAGE_LIMIT = 100;
 const ADD_SITE_API_PATH = "v2/dm/sites";
 const SITE_CONFIG_API_PATH = "v2/dm/siteConfigs";
 const LIST_DEVICES_API_PATH = "v2/dm/listDevices";
@@ -289,7 +290,7 @@ export function buildListModelsRequest(input = {}, env = process.env, options = 
 
 export function buildListSitesRequest(input = {}, env = process.env, options = {}) {
   const skip = Number(input?.skip ?? 0);
-  const limit = Number(input?.limit ?? 500);
+  const limit = Number(input?.limit ?? SITE_PAGE_LIMIT);
   const autoCount = input?.autoCount ?? true;
 
   if (!Number.isInteger(skip) || skip < 0) {
@@ -303,7 +304,7 @@ export function buildListSitesRequest(input = {}, env = process.env, options = {
   return buildAuthorizedRequest("POST", LIST_SITES_API_PATH, env, {
     body: {
       skip,
-      limit,
+      limit: Math.min(limit, SITE_PAGE_LIMIT),
       autoCount: Boolean(autoCount)
     },
     accessToken: options.accessToken,
@@ -894,9 +895,8 @@ export async function listSites(input = {}, env = process.env) {
   const initialRequest = buildListSitesRequest(input, env, { accessToken });
   const collectedItems = [];
   let lastPayload = null;
-  let skip = Number(input?.skip ?? 0);
-  const limit = Number(input?.limit ?? 500);
-  let total = null;
+  const { limit } = initialRequest.body;
+  let skip = initialRequest.body.skip;
 
   while (true) {
     const request = buildListSitesRequest({ skip, limit, autoCount: true }, env, { accessToken });
@@ -929,9 +929,10 @@ export async function listSites(input = {}, env = process.env) {
         : [];
 
     collectedItems.push(...pageItems);
-    total = Number.isInteger(payload?.total) ? payload.total : Number(payload?.total ?? collectedItems.length);
-
-    if (pageItems.length < limit || collectedItems.length >= total) {
+    skip += pageItems.length;
+    const total = Number(payload?.total ?? NaN);
+    const reachedEnd = Number.isFinite(total) ? skip >= total : pageItems.length < limit;
+    if (pageItems.length === 0 || reachedEnd) {
       return {
         ok: true,
         status: response.status,
@@ -942,8 +943,6 @@ export async function listSites(input = {}, env = process.env) {
         requestUrl: initialRequest.url
       };
     }
-
-    skip += pageItems.length;
   }
 }
 

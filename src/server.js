@@ -689,7 +689,7 @@ async function getYmcsSites(env = process.env) {
     return cachedSites.items;
   }
 
-  const result = await listSites({ skip: 0, limit: 500 }, env);
+  const result = await listSites({}, env);
   if (!result.ok) {
     throw new Error(result.message || `YMCS site lookup failed with status ${result.status}.`);
   }

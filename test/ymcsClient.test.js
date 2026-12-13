@@ -12,6 +12,7 @@ import {
   buildListSitesRequest,
   buildTokenRequest,
   extractYmcsMessage,
+  listSites,
   normalizeMac,
   validateSipAccountInput,
   validateDeviceInput
@@ -23,6 +24,32 @@ const sampleEnv = {
   YMCS_ACCESS_KEY_SECRET: "secret-456",
   YMCS_REGION: "EU"
 };
+
+test("listSites caps requests at 100 and retrieves every page", async (t) => {
+  const sites = Array.from({ length: 130 }, (_, index) => ({ id: `site-${index}` }));
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    if (url.endsWith("/v2/token")) {
+      return Response.json({ access_token: "site-list-token", expires_in: 3600 });
+    }
+    const { skip, limit } = JSON.parse(request.body);
+    requests.push({ skip, limit });
+    if (limit > 100) {
+      return Response.json({ message: "invalid parameter: Limit" }, { status: 400 });
+    }
+    const pageSize = skip === 0 ? limit : 20;
+    return Response.json({ total: sites.length, data: sites.slice(skip, skip + pageSize) });
+  });
+
+  const result = await listSites({ limit: 500 }, { ...sampleEnv, YMCS_ACCESS_KEY_ID: "site-list-key" });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.items, sites);
+  assert.deepEqual(requests, [
+    { skip: 0, limit: 100 },
+    { skip: 100, limit: 100 },
+    { skip: 120, limit: 100 }
+  ]);
+});
 
 test("normalizeMac strips separators and lowercases", () => {
   assert.equal(normalizeMac("AA:BB-CC.dd EEff"), "aabbccddeeff");
@@ -156,7 +183,7 @@ test("buildListSitesRequest targets YMCS site list endpoint", () => {
   assert.equal(request.url, "https://eu-api.ymcs.yealink.com/v2/dm/listSites");
   assert.deepEqual(request.body, {
     skip: 0,
-    limit: 250,
+    limit: 100,
     autoCount: true
   });
   assert.equal(request.headers.Authorization, "Bearer token-789");
