@@ -5,14 +5,21 @@ import { buildSiteConfig } from "../../public/yealink-cfg.js";
 import {
   addSiteConfiguration,
   findSiteConfiguration,
+  getSiteDetails,
   listOnlineSitePhones,
   pushSiteConfiguration,
+  updateSiteDescription,
   validateDeviceInput
 } from "./ymcsClient.js";
 import { phoneModels } from "../config/deviceModels.js";
 
 const POLL_INTERVAL_MS = 30_000;
 const FOLLOW_UP_DELAY_MS = 3 * 60_000;
+export const MANAGED_SITE_DESCRIPTION = "Automatic phone configuration managed by NimbusIP.";
+
+function isManagedSite(description) {
+  return String(description ?? "").split(/\r?\n/).includes(MANAGED_SITE_DESCRIPTION);
+}
 
 function hash(value) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -56,7 +63,7 @@ export function createSiteProvisioning({ directory, environments, now = Date.now
     }
     const name = job.configName ?? `NimbusIP Phone Defaults ${hash(job.siteId).slice(0, 16)}`;
     // A previous request may have reached YMCS before its response was lost.
-    const existing = job.createAttempted
+    const existing = job.modelId || job.createAttempted
       ? await findSiteConfiguration(job.siteId, job.modelId, name, env)
       : null;
     if (!job.createAttempted) {
@@ -73,14 +80,22 @@ export function createSiteProvisioning({ directory, environments, now = Date.now
       job.oneTimePush.runAt = now() + FOLLOW_UP_DELAY_MS;
     }
     await saveJob(file, job);
+    return !existing?.id;
   }
 
-  async function registerSite({ siteId, name }, env) {
+  async function registerSite({ siteId, name }, env, { reused = false } = {}) {
     const account = accountKey(env);
     const file = siteFile(account, siteId);
     try {
+      if (reused) {
+        const remote = await getSiteDetails(siteId, env);
+        const description = String(remote?.Description ?? remote?.description ?? "");
+        if (!isManagedSite(description)) {
+          await updateSiteDescription(siteId, [description, MANAGED_SITE_DESCRIPTION].filter(Boolean).join("\n"), env);
+        }
+      }
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      if (!await readJob(file)) {
+      if (!(await readJob(file))?.modelBased) {
         await saveJob(file, { account, siteId, siteName: name, modelBased: true });
       }
       return "A site configuration will be created for each model when devices are added.";
@@ -95,8 +110,14 @@ export function createSiteProvisioning({ directory, environments, now = Date.now
     const marker = siteFile(account, siteId);
     const file = path.join(directory, `${hash([account, siteId, modelId])}.json`);
     const registration = (modelRegistrations.get(marker) || Promise.resolve()).then(async () => {
-      const site = await readJob(marker);
-      if (!site?.modelBased || await readJob(file)) return "";
+      let site = await readJob(marker);
+      if (!site?.modelBased) {
+        const remote = await getSiteDetails(siteId, env);
+        if (!isManagedSite(remote?.Description ?? remote?.description)) return "";
+        site = { account, siteId, siteName: remote.name, modelBased: true };
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+      }
+      if (await readJob(file)) return "";
       if (!site.primaryModelId) {
         site.primaryModelId = modelId;
         await saveJob(marker, site);
@@ -119,8 +140,10 @@ export function createSiteProvisioning({ directory, environments, now = Date.now
       try {
         await saveJob(file, job);
         try {
-          await ensureConfiguration(file, job, env);
-          return `Site configuration "${configName}" was created in YMCS. The app will request a push when a matching phone is online.`;
+          const wasCreated = await ensureConfiguration(file, job, env);
+          return wasCreated
+            ? `Site configuration "${configName}" was created in YMCS. The app will request a push when a matching phone is online.`
+            : "The model-specific site configuration already exists in YMCS.";
         } catch {
           console.warn("YMCS site configuration creation will be retried:", path.basename(file));
           return `Site configuration "${configName}" is pending. The app will retry automatically.`;

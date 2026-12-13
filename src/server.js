@@ -1,6 +1,7 @@
 import dotenv from "dotenv";
 import { addBatchWithSipBindings } from "./lib/deviceBatchSip.js";
-import { createSiteProvisioning } from "./lib/siteProvisioning.js";
+import { createSiteProvisioning, MANAGED_SITE_DESCRIPTION } from "./lib/siteProvisioning.js";
+import { tmpdir } from "node:os";
 import crypto from "crypto";
 import http from "http";
 import { readFileSync } from "fs";
@@ -57,7 +58,8 @@ const userSiteScopeMap = parseUserSiteScopes(process.env.USER_SITE_SCOPES);
 const searchServerConfigs = parseSearchServers(process.env.YMCS_SEARCH_SERVERS);
 const siteProvisioning = createSiteProvisioning({
   directory: path.resolve(process.env.YMCS_SITE_CONFIGURATION_STATE_DIR
-    || path.join(__dirname, "..", ".ymcs-site-configurations")),
+    || (process.env.VERCEL ? path.join(tmpdir(), "ymcs-site-configurations")
+      : path.join(__dirname, "..", ".ymcs-site-configurations"))),
   environments: [process.env, ...searchServerConfigs.map((server) => server.env)]
 });
 
@@ -1086,16 +1088,18 @@ async function createOrReuseDeviceSite(createSiteName, env, user) {
 
   const existingSite = findSiteByNameUnderParent(sites, createSiteName, parentSite.siteId);
   if (existingSite) {
+    const configurationMessage = await siteProvisioning.registerSite(existingSite, env, { reused: true });
     return {
       site: existingSite,
-      message: `Using existing site "${existingSite.name}" under ${parentSite.name}.`,
+      message: `Using existing site "${existingSite.name}" under ${parentSite.name}. ${configurationMessage}`,
       reused: true
     };
   }
 
   const createSiteResult = await addSite({
     name: createSiteName,
-    parentId: parentSite.siteId
+    parentId: parentSite.siteId,
+    description: MANAGED_SITE_DESCRIPTION
   }, env);
 
   if (!createSiteResult.ok) {
@@ -1112,7 +1116,7 @@ async function createOrReuseDeviceSite(createSiteName, env, user) {
     name: String(createSiteResult?.payload?.name || createSiteName).trim(),
     parentId: String(createSiteResult?.payload?.parentId || parentSite.siteId).trim(),
     parentName: parentSite.name,
-    description: ""
+    description: MANAGED_SITE_DESCRIPTION
   };
 
   if (!createdSite.siteId) {
@@ -1323,6 +1327,15 @@ async function getExistingDeviceConflicts(devices, env) {
   return findExistingDeviceConflicts(devices, existingDevices);
 }
 
+function getDeviceForConfigurationRetry(conflict, requested) {
+  const device = conflict.existing;
+  return conflict.macMatch && conflict.snMatch && device.modelId
+    && device.siteId && device.siteId === String(requested?.siteId ?? "").trim()
+    && device.sn.toLowerCase() === conflict.sn.toLowerCase()
+    ? device
+    : null;
+}
+
 function remapBatchErrorEntries(entries, keptIndexes) {
   return entries.map((entry) => {
     if (!entry || typeof entry !== "object") {
@@ -1381,6 +1394,9 @@ async function addDevicesWithDuplicateGuard(body, env) {
     statusText: ymcsResult?.statusText || "Conflict",
     message: duplicateErrors[0]?.message || ymcsResult?.message || "Duplicate devices were blocked.",
     createdRows: ymcsResult?.createdRows?.map((index) => keptIndexes[index]),
+    existingDevicesForRetry: conflicts
+      .map((conflict) => getDeviceForConfigurationRetry(conflict, requestedDevices[conflict.index]))
+      .filter(Boolean),
     payload: {
       total: requestedDevices.length,
       successCount: ymcsSummary.successCount,
@@ -1963,9 +1979,13 @@ async function handleRequest(req, res) {
       const env = getYmcsEnvForUser(user);
       const [existingConflict] = await getExistingDeviceConflicts([scopedBody], env);
       if (existingConflict) {
+        const device = getDeviceForConfigurationRetry(existingConflict, scopedBody);
+        const configurationMessage = device
+          ? await siteProvisioning.configureAddedDevices([device], env)
+          : "";
         sendJson(res, 409, {
           ok: false,
-          message: buildExistingDeviceConflictMessage(existingConflict),
+          message: [buildExistingDeviceConflictMessage(existingConflict), configurationMessage].filter(Boolean).join(" "),
           payload: null
         });
         return;
@@ -2032,7 +2052,7 @@ async function handleRequest(req, res) {
       const user = getAuthUser(req);
       const body = applyUserSiteScopeToBatchPayload(await readJsonBody(req), user);
       const env = getYmcsEnvForUser(user);
-      const result = await addDevicesWithDuplicateGuard(body, env);
+      const { existingDevicesForRetry = [], ...result } = await addDevicesWithDuplicateGuard(body, env);
       cachedDevices = {
         expiresAt: 0,
         items: []
@@ -2045,7 +2065,7 @@ async function handleRequest(req, res) {
         : result.ok && summarizeBatchResult(result).successCount === devices.length - failedRows.length
           ? devices.filter((_, index) => !failedRows.includes(index))
           : [];
-      const configurationMessage = await siteProvisioning.configureAddedDevices(createdDevices, env);
+      const configurationMessage = await siteProvisioning.configureAddedDevices([...createdDevices, ...existingDevicesForRetry], env);
 
       sendJson(res, result.ok ? 200 : result.status || 502, {
         ...result,

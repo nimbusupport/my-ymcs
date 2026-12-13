@@ -5,7 +5,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { createSiteProvisioning } from "../src/lib/siteProvisioning.js";
+import { createSiteProvisioning, MANAGED_SITE_DESCRIPTION } from "../src/lib/siteProvisioning.js";
 
 test("new site configuration is recovered and pushed as each phone comes online", async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "ymcs-site-config-"));
@@ -13,6 +13,7 @@ test("new site configuration is recovered and pushed as each phone comes online"
   const requests = [];
   const createdConfigurations = [];
   let rejectNextPush = false;
+  let siteDescription = "Original description";
   const devices = [
     { id: "single-phone", siteId: "new-site", modelId: "model-a", deviceStatus: "offline" },
     { id: "batch-phone", siteId: "new-site", modelId: "model-a", deviceStatus: "pending" },
@@ -33,6 +34,20 @@ test("new site configuration is recovered and pushed as each phone comes online"
     switch (req.url) {
       case "/v2/token":
         send(200, { access_token: "test-token", expires_in: 7200 });
+        break;
+      case "/v2/dm/sites/new-site":
+        if (req.method === "PATCH") {
+          siteDescription = body.Description;
+          res.writeHead(204).end();
+        } else {
+          send(200, { id: "new-site", name: "1001", Description: siteDescription });
+        }
+        break;
+      case "/v2/dm/sites/different-site":
+        send(200, { id: "different-site", name: "Another site" });
+        break;
+      case "/v2/dm/sites/remote-only-site":
+        send(200, { id: "remote-only-site", name: "1002", Description: MANAGED_SITE_DESCRIPTION });
         break;
       case "/v2/dm/siteConfigs":
         createdConfigurations.push({
@@ -172,4 +187,17 @@ test("new site configuration is recovered and pushed as each phone comes online"
   await nextRun.poll();
   assert.equal(pushes().length, 4);
   assert.equal(JSON.parse(await readFile(path.join(directory, jobFile), "utf8")).oneTimePush.submittedAt, currentTime);
+
+  await nextRun.registerSite({ siteId: "new-site", name: "1001" }, env, { reused: true });
+  assert.equal(siteDescription, `Original description\n${MANAGED_SITE_DESCRIPTION}`);
+  const freshDirectory = await mkdtemp(path.join(os.tmpdir(), "ymcs-fresh-instance-"));
+  t.after(() => rm(freshDirectory, { recursive: true, force: true }));
+  const freshInstance = createSiteProvisioning({ ...options, directory: freshDirectory });
+  assert.match(await freshInstance.configureAddedDevices([enrolled[2]], env), /already exists in YMCS/);
+  assert.equal(creates().length, 2);
+  const remoteOnlyDevice = { ...enrolled[2], siteId: "remote-only-site", modelId: "model-c" };
+  assert.match(await freshInstance.configureAddedDevices([remoteOnlyDevice], env),
+    /Site configuration "NimbusIP Phone Defaults 1002" was created in YMCS/);
+  assert.equal(creates().at(-1).body.siteId, "remote-only-site");
+  assert.equal(creates().at(-1).body.modelId, "model-c");
 });

@@ -773,15 +773,15 @@ export async function addSite(input = {}, env = process.env) {
   };
 }
 
-async function postSiteConfigurationRequest(apiPath, body, env) {
+async function siteConfigurationRequest(method, apiPath, body, env) {
   const fetchWithTimeout = (url, options) => fetch(url, {
     ...options,
     signal: AbortSignal.timeout(15_000)
   });
   const accessToken = await getAccessToken(env, fetchWithTimeout);
-  const request = buildAuthorizedRequest("POST", apiPath, env, { body, accessToken });
+  const request = buildAuthorizedRequest(method, apiPath, env, { body, accessToken });
   const response = await fetchWithTimeout(request.url, {
-    method: "POST",
+    method,
     headers: request.headers,
     body: request.bodyJson || undefined
   });
@@ -793,11 +793,21 @@ async function postSiteConfigurationRequest(apiPath, body, env) {
   return parseYmcsPayload(await response.text());
 }
 
+export function getSiteDetails(siteId, env) {
+  return siteConfigurationRequest("GET", `${ADD_SITE_API_PATH}/${encodeURIComponent(siteId)}`, null, env);
+}
+
+export function updateSiteDescription(siteId, description, env) {
+  return siteConfigurationRequest("PATCH", `${ADD_SITE_API_PATH}/${encodeURIComponent(siteId)}`, {
+    Description: description
+  }, env);
+}
+
 export async function addSiteConfiguration({ siteId, modelId, name, content }, env) {
   if (!siteId) {
     throw new Error("A site ID is required for site configuration.");
   }
-  const result = await postSiteConfigurationRequest(SITE_CONFIG_API_PATH, {
+  const result = await siteConfigurationRequest("POST", SITE_CONFIG_API_PATH, {
     siteId,
     ...(modelId ? { modelId } : {}),
     name,
@@ -811,14 +821,14 @@ export async function addSiteConfiguration({ siteId, modelId, name, content }, e
 }
 
 export function pushSiteConfiguration(configId, env) {
-  return postSiteConfigurationRequest(`${SITE_CONFIG_API_PATH}/${encodeURIComponent(configId)}/push`, null, env);
+  return siteConfigurationRequest("POST", `${SITE_CONFIG_API_PATH}/${encodeURIComponent(configId)}/push`, null, env);
 }
 
 async function listConfigurationItems(apiPath, limit, env, filter) {
   const items = [];
   let total;
   do {
-    const page = await postSiteConfigurationRequest(apiPath, {
+    const page = await siteConfigurationRequest("POST", apiPath, {
       skip: items.length,
       limit,
       autoCount: items.length === 0,
@@ -841,7 +851,8 @@ async function listConfigurationItems(apiPath, limit, env, filter) {
 
 export async function findSiteConfiguration(siteId, modelId, name, env) {
   const items = await listConfigurationItems("v2/dm/listSiteConfigs", 500, env);
-  return items.find((item) => item.siteId === siteId && item.name === name
+  return items.find((item) => item.siteId === siteId
+    && (item.name === name || (modelId && item.name?.startsWith("NimbusIP Phone Defaults ")))
     && Number(item.deviceType) === 1 && (item.modelId || "") === (modelId || ""));
 }
 
