@@ -86,6 +86,7 @@ const batchRows = document.querySelector("#batch-rows");
 const batchReadyCount = document.querySelector("#batch-ready-count");
 const batchAddRowButton = document.querySelector("#batch-add-row");
 const batchSaveButton = document.querySelector("#batch-save-button");
+const batchCreateSiteConfiguration = document.querySelector("#batch-create-site-configuration");
 const batchResponsePanel = document.querySelector("#batch-response-panel");
 const batchResponseBadge = document.querySelector("#batch-response-badge");
 const batchResponseMessage = document.querySelector("#batch-response-message");
@@ -4408,7 +4409,10 @@ async function submitBatchForm() {
       headers: {
         "Content-Type": "application/json"
       },
-      body: JSON.stringify({ devices })
+      body: JSON.stringify({
+        devices,
+        createSiteConfiguration: batchCreateSiteConfiguration.checked
+      })
     });
     const data = await response.json();
     setResponseState(batchResponsePanel, batchResponseBadge, batchResponseMessage, Boolean(data.ok), data.message || "Batch request completed.");

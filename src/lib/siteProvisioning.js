@@ -105,22 +105,37 @@ export function createSiteProvisioning({ directory, environments, now = Date.now
     }
   }
 
-  async function registerModel(siteId, modelId, env) {
+  async function registerModel(siteId, modelId, env, allowExistingSite) {
     const account = accountKey(env);
     const marker = siteFile(account, siteId);
     const file = path.join(directory, `${hash([account, siteId, modelId])}.json`);
     const registration = (modelRegistrations.get(marker) || Promise.resolve()).then(async () => {
       let site = await readJob(marker);
+      let registrationFile = marker;
       if (!site?.modelBased) {
         const remote = await getSiteDetails(siteId, env);
-        if (!isManagedSite(remote?.Description ?? remote?.description)) return "";
-        site = { account, siteId, siteName: remote.name, modelBased: true };
+        const managed = isManagedSite(remote?.Description ?? remote?.description);
+        if (!managed && !allowExistingSite) return "";
+        if (!remote?.name) throw new Error("YMCS did not return the selected site name.");
+        if (!managed) {
+          registrationFile = marker.replace(/\.json$/, ".selected.json");
+        }
+        const savedSite = managed ? site : await readJob(registrationFile);
+        site = savedSite?.modelBased
+          ? savedSite
+          : { account, siteId, siteName: remote.name, modelBased: true };
         await mkdir(directory, { recursive: true, mode: 0o700 });
       }
-      if (await readJob(file)) return "";
+      const existingJob = await readJob(file);
+      if (existingJob) {
+        if (!allowExistingSite) return "";
+        return existingJob.configId
+          ? `Site configuration "${existingJob.configName}" already exists in YMCS.`
+          : `Site configuration "${existingJob.configName}" is pending. The app will retry automatically.`;
+      }
       if (!site.primaryModelId) {
         site.primaryModelId = modelId;
-        await saveJob(marker, site);
+        await saveJob(registrationFile, site);
       }
       const modelLabel = phoneModels.find((model) => model.modelId === modelId)?.shortType || modelId;
       const suffix = modelId === site.primaryModelId ? "" : ` - ${modelLabel}`.slice(0, 40);
@@ -164,7 +179,7 @@ export function createSiteProvisioning({ directory, environments, now = Date.now
     }
   }
 
-  async function configureAddedDevices(devices, env) {
+  async function configureAddedDevices(devices, env, { allowExistingSite = false } = {}) {
     const seen = new Set();
     const messages = new Set();
     for (const device of devices) {
@@ -172,7 +187,7 @@ export function createSiteProvisioning({ directory, environments, now = Date.now
       const key = JSON.stringify([siteId, modelId]);
       if (siteId && !seen.has(key)) {
         seen.add(key);
-        messages.add(await registerModel(siteId, modelId, env));
+        messages.add(await registerModel(siteId, modelId, env, allowExistingSite));
       }
     }
     return [...messages].filter(Boolean).join(" ");

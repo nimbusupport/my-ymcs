@@ -269,6 +269,17 @@ button {
   margin-top: 3px;
 }
 
+.batch-configuration-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.batch-configuration-option .field-note {
+  display: block;
+}
+
 .auth-loading {
   min-height: 100vh;
   display: grid;

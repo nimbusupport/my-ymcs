@@ -200,4 +200,15 @@ test("new site configuration is recovered and pushed as each phone comes online"
     /Site configuration "NimbusIP Phone Defaults 1002" was created in YMCS/);
   assert.equal(creates().at(-1).body.siteId, "remote-only-site");
   assert.equal(creates().at(-1).body.modelId, "model-c");
+
+  const existingSiteDevice = { ...enrolled[3], modelId: "model-d" };
+  assert.equal(await freshInstance.configureAddedDevices([existingSiteDevice], env), "");
+  const explicit = { allowExistingSite: true };
+  assert.match(await freshInstance.configureAddedDevices([existingSiteDevice, existingSiteDevice], env, explicit),
+    /Site configuration "NimbusIP Phone Defaults Another site" was created in YMCS/);
+  assert.equal(creates().at(-1).body.siteId, "different-site");
+  assert.equal(creates().at(-1).body.modelId, "model-d");
+  assert.match(await freshInstance.configureAddedDevices([existingSiteDevice], env, explicit), /already exists in YMCS/);
+  assert.equal(await freshInstance.configureAddedDevices([{ ...existingSiteDevice, modelId: "model-e" }], env), "");
+  assert.equal(creates().filter((request) => request.body.siteId === "different-site").length, 1);
 });

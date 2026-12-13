@@ -2065,7 +2065,11 @@ async function handleRequest(req, res) {
         : result.ok && summarizeBatchResult(result).successCount === devices.length - failedRows.length
           ? devices.filter((_, index) => !failedRows.includes(index))
           : [];
-      const configurationMessage = await siteProvisioning.configureAddedDevices([...createdDevices, ...existingDevicesForRetry], env);
+      const configurationMessage = body.createSiteConfiguration === false
+        ? ""
+        : await siteProvisioning.configureAddedDevices([...createdDevices, ...existingDevicesForRetry], env, {
+            allowExistingSite: body.createSiteConfiguration === true && !isSiteCreationRestrictedUser(user)
+          });
 
       sendJson(res, result.ok ? 200 : result.status || 502, {
         ...result,
