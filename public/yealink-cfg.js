@@ -2,12 +2,29 @@ const FILE_HEADER = "#!version:1.0.0.1";
 const DOMAIN_SUFFIX = ".nimbusip.com";
 const OUTBOUND_PROXY = "213.57.30.66";
 const DSS_KEY_START = 2;
-const TEMPLATE_ACCOUNT_CODEC_LINES = [
-  "account.1.codec.pcmu.enable = 0",
-  "account.1.codec.pcma.priority = 1",
-  "account.1.codec.g729.enable = 0",
-  "account.1.codec.g722.enable = 0",
+const TEMPLATE_CODEC_SETTINGS = [
+  "codec.pcmu.enable = 0",
+  "codec.pcma.priority = 1",
+  "codec.g729.enable = 0",
+  "codec.g722.enable = 0",
 ];
+const SITE_ACCOUNT_SETTINGS = [
+  ...TEMPLATE_CODEC_SETTINGS,
+  "codec.pcma.enable = 1",
+  "codec.g726_16.enable = 0",
+  "codec.g726_24.enable = 0",
+  "codec.g726_32.enable = 0",
+  "codec.g726_40.enable = 0",
+  "codec.ilbc.enable = 0",
+  "codec.opus.enable = 0",
+  "enable = 1",
+  "outbound_proxy_enable = 1",
+  "sip_server.1.expires = 600",
+];
+
+function siteAccountLines(index) {
+  return SITE_ACCOUNT_SETTINGS.map((setting) => `account.${index}.${setting}`);
+}
 
 const STATIC_LINES = [
   "dm.file_upload.http_method = 1",
@@ -102,23 +119,27 @@ function buildDssKeyLines(dssKeys) {
 }
 
 export function buildTemplateConfig() {
-  return withHeader([[...TEMPLATE_ACCOUNT_CODEC_LINES, ...STATIC_LINES]]);
+  return withHeader([[...TEMPLATE_CODEC_SETTINGS.map((setting) => `account.1.${setting}`), ...STATIC_LINES]]);
 }
 
-export function buildSiteConfig() {
-  return withHeader([STATIC_LINES, [
-    ...TEMPLATE_ACCOUNT_CODEC_LINES,
-    "account.1.codec.pcma.enable = 1",
-    "account.1.codec.g726_16.enable = 0",
-    "account.1.codec.g726_24.enable = 0",
-    "account.1.codec.g726_32.enable = 0",
-    "account.1.codec.g726_40.enable = 0",
-    "account.1.codec.ilbc.enable = 0",
-    "account.1.codec.opus.enable = 0",
-    "account.1.enable = 1",
-    "account.1.outbound_proxy_enable = 1",
-    "account.1.sip_server.1.expires = 600",
-  ]]);
+export function buildSiteConfig(additionalLines = []) {
+  return withHeader([STATIC_LINES, ...[1, ...additionalLines].map(siteAccountLines)]);
+}
+
+export function applySiteAccountSettings(content, accountLines) {
+  const settings = new Map(accountLines.flatMap(siteAccountLines).map((line) => line.split(" = ")));
+  const existingKeys = new Set();
+  const updated = content.replace(/^([ \t]*)([\w.]+)([ \t]*=[ \t]*)([^\r\n]*)/gm, (line, indent, key, separator, value) => {
+    if (!settings.has(key)) return line;
+    existingKeys.add(key);
+    const desired = settings.get(key);
+    return value.trim() === desired ? line : `${indent}${key}${separator}${desired}`;
+  });
+  const missing = [...settings].filter(([key]) => !existingKeys.has(key));
+  if (!missing.length) return updated;
+  const newline = content.includes("\r\n") ? "\r\n" : "\n";
+  const separator = updated && !updated.endsWith("\n") ? newline : "";
+  return updated + separator + missing.map(([key, value]) => `${key} = ${value}`).join(newline) + newline;
 }
 
 export function validateConfigInput(state) {

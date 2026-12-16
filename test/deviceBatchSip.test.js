@@ -41,14 +41,17 @@ test("mixed batches pass each device's exact SIP selection to the single-device 
 test("creation and binding failures stay distinct so created devices are not resubmitted", async () => {
   const results = [
     { ok: false, message: "Create rejected" },
-    { ok: false, deviceCreated: true, message: "Device created. SIP account binding failed." },
+    { ok: false, deviceCreated: true, message: "Device created. SIP account binding failed.", boundLineIds: [2] },
     { ok: true, deviceCreated: true }
   ];
-  const result = await addBatchWithSipBindings({ devices: [device(1, "sip-1"), device(2, "sip-2"), device(3)] }, {}, {
+  const partlyBound = device(2, "sip-2");
+  partlyBound.sipBindings.push({ accountId: "sip-4", lineId: 2, accountType: 0 });
+  const result = await addBatchWithSipBindings({ devices: [device(1, "sip-1"), partlyBound, device(3)] }, {}, {
     addSingle: async () => results.shift()
   });
   assert.equal(isBatchSuccessful(result), false);
   assert.deepEqual(result.createdRows, [1, 2]);
+  assert.deepEqual(result.boundLines, [{ index: 1, lineIds: [2] }]);
   assert.equal(result.payload.createdCount, 2);
   assert.deepEqual(getBatchFailureRows(result).filter((index) => !result.createdRows.includes(index)), [0]);
   assert.match(mapBatchMessage(result), /2 devices created/);

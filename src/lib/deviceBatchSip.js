@@ -14,6 +14,7 @@ export async function addBatchWithSipBindings(body, env, { addSingle, addBulk })
   devices.forEach(validateDeviceInput);
   const errors = [];
   const createdRows = [];
+  const boundLines = [];
   let successCount = 0;
   let boundCount = 0;
   for (const [index, device] of devices.entries()) {
@@ -24,6 +25,7 @@ export async function addBatchWithSipBindings(body, env, { addSingle, addBulk })
       result = { ok: false, message: error instanceof Error ? error.message : "Device request failed." };
     }
     if (result.deviceCreated || result.ok) createdRows.push(index);
+    if (result.boundLineIds?.length) boundLines.push({ index, lineIds: result.boundLineIds });
     if (result.ok) {
       successCount += 1;
       boundCount += (device.sipBindings || (device.sipBinding ? [device.sipBinding] : [])).length;
@@ -36,6 +38,7 @@ export async function addBatchWithSipBindings(body, env, { addSingle, addBulk })
     status: 200,
     payload: { total: devices.length, successCount, failureCount: errors.length, errors, createdCount: createdRows.length, boundCount },
     createdRows,
+    boundLines,
     requestBody: devices
   };
 }

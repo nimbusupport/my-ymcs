@@ -824,6 +824,21 @@ export function pushSiteConfiguration(configId, env) {
   return siteConfigurationRequest("POST", `${SITE_CONFIG_API_PATH}/${encodeURIComponent(configId)}/push`, null, env);
 }
 
+export function getSiteConfiguration(configId, env) {
+  return siteConfigurationRequest("GET", `${SITE_CONFIG_API_PATH}/${encodeURIComponent(configId)}`, null, env);
+}
+
+export function updateSiteConfiguration(configId, { name, siteId, modelId, content, Description }, env) {
+  return siteConfigurationRequest("PATCH", `${SITE_CONFIG_API_PATH}/${encodeURIComponent(configId)}`, {
+    name,
+    siteId,
+    deviceType: 1,
+    ...(modelId ? { modelId } : {}),
+    content,
+    Description
+  }, env);
+}
+
 async function listConfigurationItems(apiPath, limit, env, filter) {
   const items = [];
   let total;

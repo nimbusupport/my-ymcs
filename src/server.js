@@ -1252,17 +1252,11 @@ async function bindAccountsToDeviceWithRetry(bindingInput, env) {
   return lastResult;
 }
 
-async function addDeviceWithOptionalSipBinding(body, env) {
-  const result = await addDevice(body, env);
-
-  if (!result.ok) {
-    return result;
-  }
-
+function getDeviceSipBindings(body) {
   const bindings = Array.isArray(body?.sipBindings)
     ? body.sipBindings
     : (body?.sipBinding ? [body.sipBinding] : []);
-  const accounts = bindings
+  return bindings
     .map((binding, index) => {
       const accountId = String(binding?.accountId ?? "").trim();
       if (!accountId) {
@@ -1276,7 +1270,28 @@ async function addDeviceWithOptionalSipBinding(body, env) {
       };
     })
     .filter(Boolean);
+}
 
+function confirmedSipLines(accounts, result, allSucceeded) {
+  let confirmed = accounts;
+  if (!allSucceeded) {
+    const successCount = Number(result?.payload?.successCount);
+    const errors = result?.payload?.errors;
+    if (!result?.ok || !(successCount > 0) || !Array.isArray(errors)) return [];
+    const failures = new Set(errors.map((error) => error?.field));
+    confirmed = accounts.filter(({ accountId }) => !failures.has(accountId));
+    if (confirmed.length !== successCount) return [];
+  }
+  return confirmed.filter(({ accountType }) => accountType === 0).map(({ lineId }) => lineId);
+}
+
+async function addDeviceWithOptionalSipBinding(body, env) {
+  const result = await addDevice(body, env);
+  if (!result.ok) {
+    return result;
+  }
+
+  const accounts = getDeviceSipBindings(body);
   if (accounts.length === 0) {
     return {
       ...result,
@@ -1304,11 +1319,14 @@ async function addDeviceWithOptionalSipBinding(body, env) {
     bindResult = { ok: false, message: error instanceof Error ? error.message : "SIP account binding request failed." };
   }
 
-  if (isBindAccountsSuccessful(bindResult)) {
+  const bindingSucceeded = isBindAccountsSuccessful(bindResult);
+  const boundLineIds = confirmedSipLines(accounts, bindResult, bindingSucceeded);
+  if (bindingSucceeded) {
     return {
       ...result,
       message: `${result.message || "Device created successfully."} ${accounts.length === 1 ? "SIP account bound successfully." : `${accounts.length} SIP accounts bound successfully.`}`,
       deviceCreated: true,
+      boundLineIds,
       bindResult
     };
   }
@@ -1318,6 +1336,7 @@ async function addDeviceWithOptionalSipBinding(body, env) {
     ok: false,
     message: `${result.message || "Device created successfully."} SIP account binding failed. ${buildBindAccountsMessage(bindResult)}`,
     deviceCreated: true,
+    boundLineIds,
     bindResult
   };
 }
@@ -1394,6 +1413,7 @@ async function addDevicesWithDuplicateGuard(body, env) {
     statusText: ymcsResult?.statusText || "Conflict",
     message: duplicateErrors[0]?.message || ymcsResult?.message || "Duplicate devices were blocked.",
     createdRows: ymcsResult?.createdRows?.map((index) => keptIndexes[index]),
+    boundLines: ymcsResult?.boundLines?.map(({ index, lineIds }) => ({ index: keptIndexes[index], lineIds })),
     existingDevicesForRetry: conflicts
       .map((conflict) => getDeviceForConfigurationRetry(conflict, requestedDevices[conflict.index]))
       .filter(Boolean),
@@ -1992,9 +2012,9 @@ async function handleRequest(req, res) {
       }
 
       const prepared = await prepareDeviceSiteAssignment(scopedBody, env, user);
-      const result = await addDeviceWithOptionalSipBinding(prepared.body, env);
+      const { boundLineIds, ...result } = await addDeviceWithOptionalSipBinding(prepared.body, env);
       const configurationMessage = result.ok || result.deviceCreated
-        ? await siteProvisioning.configureAddedDevices([prepared.body], env)
+        ? await siteProvisioning.configureAddedDevices([{ ...prepared.body, boundLineIds }], env)
         : "";
       cachedDevices = {
         expiresAt: 0,
@@ -2052,7 +2072,7 @@ async function handleRequest(req, res) {
       const user = getAuthUser(req);
       const body = applyUserSiteScopeToBatchPayload(await readJsonBody(req), user);
       const env = getYmcsEnvForUser(user);
-      const { existingDevicesForRetry = [], ...result } = await addDevicesWithDuplicateGuard(body, env);
+      const { existingDevicesForRetry = [], boundLines = [], ...result } = await addDevicesWithDuplicateGuard(body, env);
       cachedDevices = {
         expiresAt: 0,
         items: []
@@ -2060,8 +2080,12 @@ async function handleRequest(req, res) {
       const batchOk = isBatchSuccessful(result);
       const failedRows = getBatchFailureRows(result).filter((index) => !result.createdRows?.includes(index));
       const devices = body.devices || [];
+      const linesByRow = new Map(boundLines.map(({ index, lineIds }) => [index, lineIds]));
       const createdDevices = Array.isArray(result.createdRows)
-        ? result.createdRows.map((index) => devices[index])
+        ? result.createdRows.map((index) => ({
+            ...devices[index],
+            boundLineIds: linesByRow.get(index)
+          }))
         : result.ok && summarizeBatchResult(result).successCount === devices.length - failedRows.length
           ? devices.filter((_, index) => !failedRows.includes(index))
           : [];

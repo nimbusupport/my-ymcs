@@ -12,7 +12,9 @@ test("new site configuration is recovered and pushed as each phone comes online"
   t.after(() => rm(directory, { recursive: true, force: true }));
   const requests = [];
   const createdConfigurations = [];
+  const configurationDetails = new Map();
   let rejectNextPush = false;
+  let rejectNextUpdate = false;
   let siteDescription = "Original description";
   const devices = [
     { id: "single-phone", siteId: "new-site", modelId: "model-a", deviceStatus: "offline" },
@@ -50,6 +52,7 @@ test("new site configuration is recovered and pushed as each phone comes online"
         send(200, { id: "remote-only-site", name: "1002", Description: MANAGED_SITE_DESCRIPTION });
         break;
       case "/v2/dm/siteConfigs":
+        configurationDetails.set(body.modelId, { ...body, id: body.modelId });
         createdConfigurations.push({
           id: body.modelId,
           name: body.name,
@@ -60,6 +63,19 @@ test("new site configuration is recovered and pushed as each phone comes online"
         // YMCS saved the configuration, but the caller did not receive its ID.
         if (body.modelId === "model-a") res.destroy();
         else send(201, { id: body.modelId });
+        break;
+      case "/v2/dm/siteConfigs/model-a":
+        if (req.method === "PATCH") {
+          if (rejectNextUpdate) {
+            rejectNextUpdate = false;
+            res.writeHead(503).end();
+          } else {
+            configurationDetails.set("model-a", { ...body, id: "model-a" });
+            res.writeHead(204).end();
+          }
+        } else {
+          send(200, configurationDetails.get("model-a"));
+        }
         break;
       case "/v2/dm/listSiteConfigs":
         send(200, { total: createdConfigurations.length, data: createdConfigurations });
@@ -195,11 +211,32 @@ test("new site configuration is recovered and pushed as each phone comes online"
   const freshInstance = createSiteProvisioning({ ...options, directory: freshDirectory });
   assert.match(await freshInstance.configureAddedDevices([enrolled[2]], env), /already exists in YMCS/);
   assert.equal(creates().length, 2);
-  const remoteOnlyDevice = { ...enrolled[2], siteId: "remote-only-site", modelId: "model-c" };
+  const remoteOnlyDevice = { ...enrolled[2], siteId: "remote-only-site", modelId: "model-c", boundLineIds: [1, 2] };
   assert.match(await freshInstance.configureAddedDevices([remoteOnlyDevice], env),
     /Site configuration "NimbusIP Phone Defaults 1002" was created in YMCS/);
   assert.equal(creates().at(-1).body.siteId, "remote-only-site");
   assert.equal(creates().at(-1).body.modelId, "model-c");
+  const line2Settings = Object.entries(accountSettings).map(([key, value]) => `${key.replace("account.1.", "account.2.")} = ${value}`);
+  assert.deepEqual(creates().at(-1).body.content.split("\n").filter((line) => line.startsWith("account.2.")), line2Settings);
+  assert.doesNotMatch(creates().at(-1).body.content, /^account\.3\./m);
+  assert.doesNotMatch(creates().find((request) => request.body.modelId === "model-b").body.content, /^account\.2\./m);
+
+  const original = configurationDetails.get("model-a");
+  original.content += "custom.setting = keep\naccount.2.codec.pcmu.enable=1\n";
+  original.Description = "Keep description";
+  const multiLineDevice = { ...enrolled[0], boundLineIds: [1, 2] };
+  rejectNextUpdate = true;
+  assert.match(await nextRun.configureAddedDevices([multiLineDevice], env), /update to site configuration .* is pending/);
+  assert.equal(pushes().length, 4);
+  await createSiteProvisioning(options).poll();
+  const updated = configurationDetails.get("model-a");
+  const actualLine2 = updated.content.split("\n").filter((line) => line.startsWith("account.2."));
+  assert.deepEqual(actualLine2.map((line) => line.replace(/\s*=\s*/, " = ")).sort(), [...line2Settings].sort());
+  assert.match(updated.content, /^custom\.setting = keep$/m);
+  assert.equal(updated.Description, "Keep description");
+  assert.equal(pushes().length, 5);
+  assert.equal(await nextRun.configureAddedDevices([multiLineDevice], env), "");
+  assert.equal(requests.filter(({ path, method }) => path === "/v2/dm/siteConfigs/model-a" && method === "PATCH").length, 2);
 
   const existingSiteDevice = { ...enrolled[3], modelId: "model-d" };
   assert.equal(await freshInstance.configureAddedDevices([existingSiteDevice], env), "");
