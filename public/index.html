@@ -273,27 +273,25 @@
 
           <section id="search-workspace" class="workspace-panel hidden">
             <div class="search-shell">
-              <div id="search-loading-overlay" class="search-loading-overlay hidden" aria-live="polite" aria-hidden="true">
+              <div id="search-loading-overlay" class="search-loading-overlay hidden" role="status">
                 <div class="search-loading-card">
                   <div class="search-loading-spinner" aria-hidden="true"></div>
-                  <strong>Searching</strong>
-                  <span>Please wait while YMCS results load.</span>
+                  <strong>Loading inventory…</strong>
                 </div>
               </div>
-
               <div class="search-bar-card">
                 <form id="search-form" class="search-controls" novalidate>
                   <div class="search-input-shell">
-                    <input id="search-input" class="search-input" type="text" placeholder="Device Name/MAC/IP/Description/Site" enterkeyhint="search">
-                    <button id="search-clear-button" class="search-input-clear hidden" type="button" aria-label="Clear main search"></button>
+                    <input id="search-input" class="search-input" type="text" aria-label="Site" placeholder="Site (leave blank for all sites)" enterkeyhint="search">
+                    <button id="search-clear-button" class="search-input-clear hidden" type="button" aria-label="Clear site search"></button>
                   </div>
-                  <button id="search-button" class="ghost-button" type="submit">AI search</button>
+                  <button id="search-button" class="ghost-button" type="submit">Search</button>
                 </form>
-                <div id="search-scope" class="search-scope">Searching inside NIMBUSIP</div>
+                <div id="search-scope" class="search-scope" role="status">Loading device inventory from YMCS…</div>
                 <div class="search-subtools">
                   <div class="search-input-shell">
-                    <input id="search-filter-input" class="search-input search-input-sub" type="text" placeholder="Filter current results by Name / Model / Status / Account Status" enterkeyhint="search">
-                    <button id="search-filter-clear-button" class="search-input-clear hidden" type="button" aria-label="Clear current-results filter"></button>
+                    <input id="search-filter-input" class="search-input search-input-sub" type="text" aria-label="Device name, MAC, IP or description" placeholder="Device name / MAC / IP / Description" enterkeyhint="search">
+                    <button id="search-filter-clear-button" class="search-input-clear hidden" type="button" aria-label="Clear device search"></button>
                   </div>
                 </div>
                 <div class="search-status-toolbar">
@@ -334,6 +332,11 @@
                 <div class="search-table-scroll">
                   <div id="search-results" class="search-results"></div>
                 </div>
+                <nav id="search-pagination" class="search-pagination hidden" aria-label="Device search results pages">
+                  <button id="search-previous-page" class="secondary-button" type="button">Previous</button>
+                  <span id="search-page-label" aria-live="polite"></span>
+                  <button id="search-next-page" class="secondary-button" type="button">Next</button>
+                </nav>
               </div>
             </div>
           </section>
@@ -691,7 +694,7 @@
             <h1>Search</h1>
           </header>
           <div class="notice">
-            Search is scoped to the main NIMBUSIP tree and matches device name, MAC, IP, description, site, and model.
+            Enter a site to narrow the results, or leave it blank to search all available sites. Search devices by name, MAC, IP or description.
           </div>
           <div class="insight-card">
             <span class="eyebrow">Search Scope</span>

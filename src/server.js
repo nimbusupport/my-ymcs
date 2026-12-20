@@ -1,4 +1,6 @@
 import dotenv from "dotenv";
+import { createCachedLookup } from "./lib/cachedLookup.js";
+import { filterDeviceSearch } from "../public/device-search.js";
 import { addBatchWithSipBindings } from "./lib/deviceBatchSip.js";
 import { createSiteProvisioning, MANAGED_SITE_DESCRIPTION } from "./lib/siteProvisioning.js";
 import { tmpdir } from "node:os";
@@ -88,14 +90,11 @@ let cachedModels = {
   expiresAt: 0,
   items: []
 };
-let cachedSites = {
-  expiresAt: 0,
-  items: []
-};
-let cachedDevices = {
-  expiresAt: 0,
-  items: []
-};
+const siteLookup = createCachedLookup({ ttlMs: siteCacheTtlMs, load: fetchYmcsSites });
+const deviceLookup = createCachedLookup({
+  ttlMs: Number(process.env.YMCS_DEVICES_CACHE_MS || 60 * 1000),
+  load: fetchYmcsDevices
+});
 let cachedAccounts = {
   expiresAt: 0,
   items: []
@@ -686,11 +685,18 @@ async function getYmcsModels() {
   return items;
 }
 
-async function getYmcsSites(env = process.env) {
-  if (env === process.env && cachedSites.expiresAt > Date.now() && cachedSites.items.length > 0) {
-    return cachedSites.items;
-  }
+function getYmcsLookupKey(env) {
+  const region = String(env.YMCS_REGION || "EU").trim().toLowerCase() || "eu";
+  const base = String(env.YMCS_BASE_URL || `${region}-api.ymcs.yealink.com`).trim();
+  const url = new URL(/^https?:\/\//i.test(base) ? base : `https://${base}`);
+  return JSON.stringify([url.href.replace(/\/$/, ""), env.YMCS_ACCESS_KEY_ID, env.YMCS_TOKEN_PATH]);
+}
 
+function getYmcsSites(env = process.env) {
+  return siteLookup.get(getYmcsLookupKey(env), env);
+}
+
+async function fetchYmcsSites(env) {
   const result = await listSites({}, env);
   if (!result.ok) {
     throw new Error(result.message || `YMCS site lookup failed with status ${result.status}.`);
@@ -715,13 +721,6 @@ async function getYmcsSites(env = process.env) {
         : item;
     })
     .sort((left, right) => left.name.localeCompare(right.name));
-
-  if (env === process.env) {
-    cachedSites = {
-      expiresAt: Date.now() + siteCacheTtlMs,
-      items: hydratedItems
-    };
-  }
 
   return hydratedItems;
 }
@@ -802,32 +801,11 @@ function canonicalizeSearchText(value) {
 }
 
 function filterDevices(items, query, allowedSiteIds) {
-  const needle = canonicalizeSearchText(query);
   const scopedItems = allowedSiteIds?.size
     ? items.filter((item) => allowedSiteIds.has(item.siteId))
     : items;
 
-  if (!needle) {
-    return scopedItems.slice();
-  }
-
-  return scopedItems.filter((item) => [
-    item.id,
-    item.name,
-    item.mac,
-    item.sn,
-    item.wanIp,
-    item.lanIp,
-    item.description,
-    item.siteId,
-    item.siteName,
-    item.siteParentId,
-    item.siteParentName,
-    item.sitePath,
-    item.accountStatus,
-    item.model,
-    item.searchServerLabel
-  ].some((value) => canonicalizeSearchText(value).includes(needle)));
+  return filterDeviceSearch(scopedItems, query);
 }
 
 function applyDeviceScope(items, user) {
@@ -1106,10 +1084,7 @@ async function createOrReuseDeviceSite(createSiteName, env, user) {
     throw new Error(createSiteResult.message || "Unable to create the YMCS site for this device.");
   }
 
-  cachedSites = {
-    expiresAt: 0,
-    items: []
-  };
+  siteLookup.invalidate(getYmcsLookupKey(env));
 
   const createdSite = {
     siteId: String(createSiteResult?.payload?.id || "").trim(),
@@ -1432,11 +1407,11 @@ async function addDevicesWithDuplicateGuard(body, env) {
 }
 
 
-async function getYmcsDevices(env = process.env) {
-  if (env === process.env && cachedDevices.expiresAt > Date.now() && cachedDevices.items.length > 0) {
-    return cachedDevices.items;
-  }
+function getYmcsDevices(env = process.env) {
+  return deviceLookup.get(getYmcsLookupKey(env), env);
+}
 
+async function fetchYmcsDevices(env) {
   const result = await listDevices({ skip: 0, limit: 500 }, env);
   if (!result.ok) {
     throw new Error(result.message || `YMCS device lookup failed with status ${result.status}.`);
@@ -1446,13 +1421,6 @@ async function getYmcsDevices(env = process.env) {
     .map(normalizeYmcsDevice)
     .filter(Boolean)
     .sort((left, right) => left.name.localeCompare(right.name) || left.mac.localeCompare(right.mac));
-
-  if (env === process.env) {
-    cachedDevices = {
-      expiresAt: Date.now() + Number(process.env.YMCS_DEVICES_CACHE_MS || 60 * 1000),
-      items
-    };
-  }
 
   return items;
 }
@@ -1899,6 +1867,7 @@ async function handleRequest(req, res) {
         : [];
       let items = [];
       let scope = null;
+      let failedServers = [];
 
       if (isAdminSearch) {
         const serverResults = await Promise.allSettled(searchServerConfigs.map(async (server) => {
@@ -1907,9 +1876,13 @@ async function handleRequest(req, res) {
             getYmcsDevices(server.env)
           ]);
           const hydratedDevices = attachSiteContextToDevices(devices, sites);
-          return attachSearchServerLabel(filterDevices(hydratedDevices, query, null), server.label);
+          return filterDevices(attachSearchServerLabel(hydratedDevices, server.label), query, null);
         }));
 
+        failedServers = searchedServers.filter((_, index) => serverResults[index].status === "rejected");
+        if (failedServers.length === searchedServers.length) {
+          throw new Error("None of the configured YMCS accounts responded successfully.");
+        }
         items = serverResults
           .filter((result) => result.status === "fulfilled")
           .flatMap((result) => result.value)
@@ -1943,7 +1916,8 @@ async function handleRequest(req, res) {
         items,
         total: items.length,
         scope,
-        searchedServers
+        searchedServers,
+        failedServers
       });
     } catch (error) {
       const isAdminSearch = user?.role === "admin";
@@ -2016,10 +1990,7 @@ async function handleRequest(req, res) {
       const configurationMessage = result.ok || result.deviceCreated
         ? await siteProvisioning.configureAddedDevices([{ ...prepared.body, boundLineIds }], env)
         : "";
-      cachedDevices = {
-        expiresAt: 0,
-        items: []
-      };
+      deviceLookup.invalidate(getYmcsLookupKey(env));
       sendJson(res, result.ok || result.deviceCreated ? 200 : result.status || 502, {
         ...result,
         createdSite: prepared.createdSite,
@@ -2073,10 +2044,7 @@ async function handleRequest(req, res) {
       const body = applyUserSiteScopeToBatchPayload(await readJsonBody(req), user);
       const env = getYmcsEnvForUser(user);
       const { existingDevicesForRetry = [], boundLines = [], ...result } = await addDevicesWithDuplicateGuard(body, env);
-      cachedDevices = {
-        expiresAt: 0,
-        items: []
-      };
+      deviceLookup.invalidate(getYmcsLookupKey(env));
       const batchOk = isBatchSuccessful(result);
       const failedRows = getBatchFailureRows(result).filter((index) => !result.createdRows?.includes(index));
       const devices = body.devices || [];

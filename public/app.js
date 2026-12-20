@@ -6,6 +6,7 @@ import {
   normalizeDomainPrefix,
   validateConfigInput
 } from "./yealink-cfg.js";
+import { createInventorySearch } from "./device-search.js";
 
 const views = ["device", "multiple", "search", "accounts", "contacts", "configuration"];
 const navButtons = Array.from(document.querySelectorAll("[data-view]"));
@@ -109,11 +110,15 @@ const batchClearButton = document.querySelector("#batch-clear-button");
 const searchForm = document.querySelector("#search-form");
 const searchInput = document.querySelector("#search-input");
 const searchSubmitButton = document.querySelector("#search-button");
+const searchLoadingOverlay = document.querySelector("#search-loading-overlay");
 const searchClearButton = document.querySelector("#search-clear-button");
 const searchFilterInput = document.querySelector("#search-filter-input");
 const searchFilterClearButton = document.querySelector("#search-filter-clear-button");
-const searchLoadingOverlay = document.querySelector("#search-loading-overlay");
 const searchResults = document.querySelector("#search-results");
+const searchPagination = document.querySelector("#search-pagination");
+const searchPageLabel = document.querySelector("#search-page-label");
+const searchPreviousPage = document.querySelector("#search-previous-page");
+const searchNextPage = document.querySelector("#search-next-page");
 const searchScope = document.querySelector("#search-scope");
 const searchScopeTitle = document.querySelector("#search-scope-title");
 const searchScopeDetails = document.querySelector("#search-scope-details");
@@ -189,6 +194,8 @@ const sipServer1PortInput = document.querySelector("#sip-server1-port");
 const MAX_BATCH_ROWS = 100;
 const MAX_SIP_ACCOUNT_ROWS = 100;
 const MAX_DEVICE_ACCOUNT_BINDINGS = 10;
+const SEARCH_PAGE_SIZE = 100;
+const SEARCH_REFRESH_MS = 60_000;
 const siteCreationRestrictedEmails = new Set([
   "yosef@nimbusip.com",
   "mustafa.h@nimbusip.com",
@@ -206,7 +213,10 @@ let batchSiteActiveIndex = -1;
 let batchModelAutoActiveIndex = -1;
 let sipAccountSiteActiveIndex = -1;
 let batchRowSequence = 0;
-let searchResultItems = [];
+let searchInventory = createInventorySearch([]);
+let searchPage = 0;
+let searchSnapshotUpdatedAt = 0;
+let searchRequest = null;
 let filteredAccountItems = [];
 let activeStatusFilter = "all";
 let appInitialized = false;
@@ -218,8 +228,6 @@ let batchAutoModelSelection = {
 let currentUser = null;
 let currentView = "device";
 let searchRefreshTimer = null;
-let activeSearchRequestCount = 0;
-let activeManualSearchRequestCount = 0;
 let contactsSourceFileName = "";
 let contactItems = [];
 let contactFixedRows = 0;
@@ -944,7 +952,8 @@ function resetAppState() {
   sipAccountSiteActiveIndex = -1;
   batchRowSequence = 0;
   batchCreatedAccountIds = [];
-  searchResultItems = [];
+  searchInventory = createInventorySearch([]);
+  searchPage = 0;
   activeStatusFilter = "all";
   appInitialized = false;
   currentView = "device";
@@ -954,9 +963,7 @@ function resetAppState() {
     searchRefreshTimer = null;
   }
 
-  activeSearchRequestCount = 0;
-  activeManualSearchRequestCount = 0;
-  setSearchLoadingState(false);
+  searchPagination.classList.add("hidden");
 
   hideMenu(modelMenu, modelInput);
   hideMenu(siteMenu, siteInput);
@@ -979,7 +986,7 @@ function resetAppState() {
   accountsSearchInput.value = "";
   searchResults.innerHTML = "";
   accountsResults.innerHTML = "";
-  searchScope.textContent = "Searching inside NIMBUSIP";
+  searchScope.textContent = "Loading device inventory from YMCS…";
   searchScopeTitle.textContent = "NIMBUSIP";
   searchScopeDetails.textContent = "Loading site scope from YMCS...";
   modelCount.textContent = "0";
@@ -1019,20 +1026,6 @@ function resetResponseState(panel, messageElement) {
   messageElement.textContent = "";
 }
 
-function setSearchLoadingState(isLoading, { showOverlay = false } = {}) {
-  if (showOverlay) {
-    searchLoadingOverlay.classList.toggle("hidden", !isLoading);
-    searchLoadingOverlay.setAttribute("aria-hidden", String(!isLoading));
-  } else if (!isLoading && activeSearchRequestCount === 0) {
-    searchLoadingOverlay.classList.add("hidden");
-    searchLoadingOverlay.setAttribute("aria-hidden", "true");
-  }
-
-  const isManualLoading = activeManualSearchRequestCount > 0;
-  searchSubmitButton.disabled = isManualLoading;
-  searchSubmitButton.textContent = isManualLoading ? "Searching..." : "AI search";
-}
-
 function setAuthView(view) {
   authLoading.classList.toggle("hidden", view !== "loading");
   loginShell.classList.toggle("hidden", view !== "login");
@@ -1040,8 +1033,26 @@ function setAuthView(view) {
   document.body.classList.toggle("login-mode", view === "login");
 }
 
+function setSearchLoadingState(isLoading) {
+  searchLoadingOverlay.classList.toggle("hidden", !isLoading);
+  searchResults.setAttribute("aria-busy", String(isLoading));
+  searchSubmitButton.disabled = isLoading;
+  searchSubmitButton.textContent = isLoading ? "Loading…" : "Search";
+}
+
 function applySessionUser(user) {
+  if (user?.email !== currentUser?.email) {
+    searchRequest?.controller.abort();
+    searchRequest = null;
+    setSearchLoadingState(false);
+    searchSnapshotUpdatedAt = 0;
+    searchInventory = createInventorySearch([]);
+    searchPage = 0;
+    searchResults.replaceChildren();
+    searchPagination.classList.add("hidden");
+  }
   currentUser = user || null;
+  if (!currentUser) syncSearchAutoRefresh();
   syncSiteCreationAccess();
 
   if (user?.email) {
@@ -1168,6 +1179,12 @@ function activateView(view) {
   quickAddButton.classList.toggle("hidden", view === "contacts" || view === "configuration");
 
   syncSearchAutoRefresh();
+  if (view === "search") {
+    if (searchSnapshotUpdatedAt) applySearchFilter();
+    if (Date.now() - searchSnapshotUpdatedAt >= SEARCH_REFRESH_MS) {
+      void refreshSearchData();
+    }
+  }
   if (view === "accounts") {
     void loadAccounts().catch((error) => {
       setResponseState(
@@ -3114,18 +3131,27 @@ async function loadContactsCsvFile(file) {
 
 function renderSearchResults(items) {
   searchResults.innerHTML = "";
+  const pageCount = Math.max(1, Math.ceil(items.length / SEARCH_PAGE_SIZE));
+  searchPage = Math.min(searchPage, pageCount - 1);
+  const start = searchPage * SEARCH_PAGE_SIZE;
+  const end = Math.min(start + SEARCH_PAGE_SIZE, items.length);
+  searchPagination.classList.toggle("hidden", pageCount <= 1);
+  searchPageLabel.textContent = items.length ? `${start + 1}–${end} of ${items.length}` : "";
+  searchPreviousPage.disabled = searchPage === 0;
+  searchNextPage.disabled = searchPage >= pageCount - 1;
 
   if (items.length === 0) {
     const empty = document.createElement("div");
     empty.className = "search-empty";
     empty.textContent = activeStatusFilter === "all"
-      ? "No devices matched this search inside the main site."
+      ? "No devices matched this search."
       : `No devices matched the "${activeStatusFilter}" status filter.`;
     searchResults.append(empty);
     return;
   }
 
-  items.forEach((item) => {
+  const rows = document.createDocumentFragment();
+  items.slice(start, end).forEach((item) => {
     const row = document.createElement("div");
     row.className = "search-row";
     const siteDisplayValue = item.parentName
@@ -3194,27 +3220,9 @@ function renderSearchResults(items) {
         <span class="search-cell-value">${searchServerMarkup}</span>
       </span>
     `;
-    searchResults.append(row);
+    rows.append(row);
   });
-}
-
-function getSearchTextFilteredItems() {
-  const needle = String(searchFilterInput.value || "").trim().toUpperCase();
-
-  if (!needle) {
-    return searchResultItems.slice();
-  }
-
-  return searchResultItems.filter((item) => [
-    item.name,
-    item.model,
-    item.status,
-    item.accountStatus,
-    item.siteName,
-    item.mac,
-    item.wanIp,
-    item.lanIp
-  ].some((value) => String(value || "").toUpperCase().includes(needle)));
+  searchResults.append(rows);
 }
 
 function filterSearchItemsByStatus(items) {
@@ -3267,15 +3275,12 @@ function syncActiveStatusButtons() {
 }
 
 function applySearchFilter() {
-  const textFilteredItems = getSearchTextFilteredItems();
+  if (!searchSnapshotUpdatedAt) return;
+  const textFilteredItems = searchInventory(searchInput.value, searchFilterInput.value);
   const visibleItems = filterSearchItemsByStatus(textFilteredItems);
   updateSearchCounters(textFilteredItems);
   syncActiveStatusButtons();
   renderSearchResults(visibleItems);
-}
-
-async function refreshSearchData() {
-  await runSearch(searchInput.value.trim(), { showOverlay: false });
 }
 
 function syncSearchAutoRefresh() {
@@ -3284,13 +3289,13 @@ function syncSearchAutoRefresh() {
     searchRefreshTimer = null;
   }
 
-  if (currentView !== "search") {
+  if (currentView !== "search" || !currentUser) {
     return;
   }
 
   searchRefreshTimer = window.setInterval(() => {
-    refreshSearchData().catch(() => {});
-  }, 30000);
+    void refreshSearchData();
+  }, SEARCH_REFRESH_MS);
 }
 
 async function apiFetch(input, init) {
@@ -3385,24 +3390,50 @@ async function loadAccounts(query = "", options = {}) {
   applyAccountsFilter();
 }
 
-async function runSearch(query = "", options = {}) {
-  const showOverlay = options.showOverlay !== false;
-  activeSearchRequestCount += 1;
-  if (showOverlay) {
-    activeManualSearchRequestCount += 1;
+async function refreshSearchData({ afterMutation = false } = {}) {
+  if (!currentUser) return;
+  if (searchRequest) {
+    await searchRequest.promise;
+    if (afterMutation) await refreshSearchData();
+    return;
   }
-  setSearchLoadingState(true, { showOverlay });
+  const controller = new AbortController();
+  if (!searchSnapshotUpdatedAt) {
+    setSearchLoadingState(true);
+    searchScope.textContent = "Loading device inventory from YMCS…";
+  }
+  const request = { controller };
+  searchRequest = request;
+  request.promise = loadSearchSnapshot(request);
+  await request.promise;
+}
 
+async function loadSearchSnapshot(request) {
   try {
-    const params = new URLSearchParams({ q: query });
-    const response = await apiFetch(`/api/search?${params.toString()}`);
+    const response = await fetch("/api/search", { signal: request.controller.signal, cache: "no-store" });
+    if (searchRequest !== request) return;
+    if (response.status === 401) {
+      applySessionUser(null);
+      resetAppState();
+      setAuthView("login");
+      return;
+    }
+    if (!response.ok) throw new Error("Unable to load device inventory.");
     const data = await response.json();
-    searchResultItems = data.items || [];
+    if (searchRequest !== request) return;
+    if (data.fallbackReason || !Array.isArray(data.items)) {
+      throw new Error("Unable to load device inventory.");
+    }
+    searchInventory = createInventorySearch(data.items);
+    searchSnapshotUpdatedAt = Date.now();
 
+    const partial = data.failedServers?.length
+      ? ` · Unavailable accounts: ${data.failedServers.map((server) => server.label).join(", ")}`
+      : "";
     if (data.scope) {
       searchScope.textContent = isAdminUser()
-        ? `Searching across ${data.searchedServers?.length || 0} YMCS servers`
-        : `Searching inside ${data.scope.name}`;
+        ? `Device inventory from ${(data.searchedServers?.length || 0) - (data.failedServers?.length || 0)} YMCS accounts${partial}`
+        : `Device inventory for ${data.scope.name}`;
       searchScopeTitle.textContent = data.scope.name;
       searchScopeDetails.textContent = data.scope.locked
         ? `This account can work only inside ${data.scope.name}.`
@@ -3410,16 +3441,23 @@ async function runSearch(query = "", options = {}) {
           ? "Results are merged automatically from all configured admin YMCS accounts."
           : "Click a status card to show only those devices.";
     } else {
+      searchScope.textContent = "Device inventory loaded";
       searchScopeDetails.textContent = "Search scope is currently unavailable.";
     }
 
-    applySearchFilter();
-  } finally {
-    activeSearchRequestCount = Math.max(0, activeSearchRequestCount - 1);
-    if (showOverlay) {
-      activeManualSearchRequestCount = Math.max(0, activeManualSearchRequestCount - 1);
+    if (currentView === "search") applySearchFilter();
+  } catch {
+    if (searchRequest === request) {
+      if (!searchSnapshotUpdatedAt) searchScopeDetails.textContent = "Select Search to retry loading the inventory.";
+      searchScope.textContent = searchSnapshotUpdatedAt
+        ? "Refresh failed. Showing the last loaded device inventory."
+        : "Unable to load device inventory. Select Search to try again.";
     }
-    setSearchLoadingState(activeSearchRequestCount > 0, { showOverlay });
+  } finally {
+    if (searchRequest === request) {
+      searchRequest = null;
+      setSearchLoadingState(false);
+    }
   }
 }
 
@@ -3496,11 +3534,11 @@ async function initializeApp() {
   applyLockedSiteScopeToInputs();
   resetContactsGenerator();
 
+  void refreshSearchData();
   try {
     await Promise.all([
       loadModels(),
-      loadSites(),
-      runSearch("")
+      loadSites()
     ]);
   } catch (error) {
     setResponseState(
@@ -4298,7 +4336,7 @@ deviceForm.addEventListener("submit", async (event) => {
 
     setResponseState(responsePanel, responseBadge, responseMessage, requestSucceeded, message);
     if (data.ok || data.deviceCreated) {
-      await refreshSearchData();
+      void refreshSearchData({ afterMutation: true });
     }
   } catch (error) {
     setResponseState(responsePanel, responseBadge, responseMessage, false, error instanceof Error ? error.message : "Unexpected request error");
@@ -4426,7 +4464,7 @@ async function submitBatchForm() {
         preserveAutoModel: true,
         keepResponseMessage: true
       });
-      await refreshSearchData();
+      void refreshSearchData({ afterMutation: true });
     } else {
       if (keepOnlyFailedBatchRows(submittedDevices, data.failedRows)) {
         validateBatchRows();
@@ -4434,7 +4472,7 @@ async function submitBatchForm() {
         resetBatchForm({ preserveSiteSelection: true, preserveAutoModel: true, keepResponseMessage: true });
       }
       if (getBatchSuccessCount(data) > 0 || data.createdRows?.length > 0) {
-        await refreshSearchData();
+        void refreshSearchData({ afterMutation: true });
       }
     }
   } catch (error) {
@@ -4583,25 +4621,24 @@ contactsGenerateButton.addEventListener("click", () => {
   }
 });
 
+function updateSearchFilters() {
+  searchPage = 0;
+  searchResults.parentElement.scrollTop = 0;
+  applySearchFilter();
+}
+
 searchForm.addEventListener("submit", (event) => {
   event.preventDefault();
-  runSearch(searchInput.value.trim()).catch((error) => {
-    searchResultItems = [];
-    applySearchFilter();
-    if (!(error instanceof Error && error.message === "Your session expired. Please sign in again.")) {
-      searchScopeDetails.textContent = "Unable to load search results.";
-    }
-  });
+  updateSearchFilters();
+  if (!searchSnapshotUpdatedAt) void refreshSearchData();
 });
 
-searchFilterInput.addEventListener("input", () => {
-  applySearchFilter();
-});
-
+searchInput.addEventListener("input", updateSearchFilters);
+searchFilterInput.addEventListener("input", updateSearchFilters);
 searchFilterInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
     event.preventDefault();
-    applySearchFilter();
+    searchForm.requestSubmit();
   }
 });
 
@@ -4615,14 +4652,21 @@ accountsSearchInput.addEventListener("keydown", (event) => {
 statusFilterButtons.forEach((button) => {
   button.addEventListener("click", () => {
     activeStatusFilter = button.dataset.statusFilter || "all";
+    searchPage = 0;
     applySearchFilter();
   });
 });
 
-bindClearableInput(searchInput, searchClearButton, () => {
-  searchForm.requestSubmit();
+bindClearableInput(searchInput, searchClearButton, updateSearchFilters);
+bindClearableInput(searchFilterInput, searchFilterClearButton, updateSearchFilters);
+searchPreviousPage.addEventListener("click", () => {
+  searchPage -= 1;
+  searchResults.parentElement.scrollTop = 0;
+  applySearchFilter();
 });
-bindClearableInput(searchFilterInput, searchFilterClearButton, () => {
+searchNextPage.addEventListener("click", () => {
+  searchPage += 1;
+  searchResults.parentElement.scrollTop = 0;
   applySearchFilter();
 });
 bindClearableInput(accountsSearchInput, accountsSearchClearButton, () => {
