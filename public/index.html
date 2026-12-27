@@ -186,9 +186,28 @@
                 <strong>Create SIP Accounts</strong>
               </div>
               <p>Create accounts for the selected site. New accounts are selected for unassigned devices in order. Click the SIP list in any row to review, change, or clear its account.</p>
-              <div class="drawer-tool-actions">
+              <div class="drawer-tool-actions sip-actions">
                 <button id="batch-account-add-button" class="primary-button" type="button">+ SIP Accounts</button>
+                <a id="sip-template" class="secondary-button" href="/sip-accounts-template.xlsx" download>Download SIP Template</a>
               </div>
+              <details id="sip-import">
+                <summary>Import SIP Accounts</summary>
+                <form id="sip-import-form">
+                  <small>Choose the Batch Site below. Import up to 100 accounts from the first worksheet. Leave outbound proxy disabled.</small>
+                  <label class="field">
+                    <span>Excel file (.xls or .xlsx)</span>
+                    <input type="file" name="workbook" accept=".xls,.xlsx" required>
+                  </label>
+                  <label class="field">
+                    <span>SIP password for rows without a Password column value</span>
+                    <input type="password" name="fallbackPassword" autocomplete="new-password" maxlength="128">
+                  </label>
+                  <div class="drawer-tool-actions">
+                    <button class="primary-button" type="submit">Import SIP Accounts</button>
+                  </div>
+                  <small role="status"></small>
+                </form>
+              </details>
             </section>
 
             <div class="batch-toolbar-card">

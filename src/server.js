@@ -15,6 +15,7 @@ import {
   addDevices,
   addSite,
   addSipAccount,
+  validateSipAccountInput,
   bindAccountsToDevice,
   listAccounts,
   listDevices,
@@ -66,6 +67,7 @@ const siteProvisioning = createSiteProvisioning({
 });
 
 const contentTypes = new Map([
+  [".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
   [".html", "text/html; charset=UTF-8"],
   [".css", "text/css; charset=UTF-8"],
   [".js", "application/javascript; charset=UTF-8"],
@@ -966,13 +968,33 @@ async function addSipAccountsBatch(accounts, env) {
     throw new Error("You can add at most 100 SIP accounts at a time.");
   }
 
+  // Validate the entire sheet before the first YMCS write.
+  items.forEach((item, index) => {
+    try {
+      validateSipAccountInput(item);
+    } catch (error) {
+      throw new Error(`Row ${index + 1}: ${error.message}`);
+    }
+  });
   const created = [];
   const errors = [];
   let lastStatus = 200;
 
   for (let index = 0; index < items.length; index += 1) {
     const input = items[index];
-    const result = await addSipAccount(input, env);
+    let result;
+    try {
+      result = await addSipAccount(input, env);
+    } catch (error) {
+      lastStatus = 502;
+      const skipped = items.length - index - 1;
+      errors.push({
+        index,
+        username: input.username,
+        message: `${error.message}. Check YMCS before retrying. ${skipped} subsequent rows were not sent.`
+      });
+      break;
+    }
 
     if (result.ok) {
       created.push({
@@ -1641,6 +1663,12 @@ async function readJsonBody(req) {
 }
 
 async function serveStatic(req, res, pathname) {
+  if (pathname === "/vendor/xlsx.js") {
+    const content = await readFile(new URL("../node_modules/@e965/xlsx/xlsx.mjs", import.meta.url));
+    res.writeHead(200, { "Content-Type": contentTypes.get(".js") });
+    res.end(content);
+    return;
+  }
   const target = pathname === "/" ? "/index.html" : pathname;
   const baseDir = target.startsWith("/image/") ? imageDir : publicDir;
   const relativeTarget = target.startsWith("/image/") ? target.replace(/^\/image/, "") : target;

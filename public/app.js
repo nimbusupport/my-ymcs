@@ -1,3 +1,4 @@
+import { readSipWorkbook } from "./sip-import.js";
 import {
   buildDomain,
   buildGeneratedConfig,
@@ -73,6 +74,8 @@ const batchSiteCreateResponseMessage = document.querySelector("#batch-site-creat
 const batchSiteCreateNote = document.querySelector("#batch-site-create-note");
 const batchAccountAddButton = document.querySelector("#batch-account-add-button");
 let batchCreatedAccountIds = [];
+const sipImportForm = document.querySelector("#sip-import-form");
+const sipImportStatus = sipImportForm.querySelector('[role="status"]');
 const deviceAccountRows = document.querySelector("#device-account-rows");
 const deviceAccountAddRowButton = document.querySelector("#device-account-row-add-button");
 const deviceAccountAddButton = document.querySelector("#device-account-add-button");
@@ -2098,9 +2101,9 @@ function openSipAccountModal(context = {}) {
   });
 }
 
-function mergeAccountItem(item) {
-  const nextItems = [item, ...accountItems.filter((entry) => entry.id !== item.id)];
-  accountItems = nextItems;
+function mergeAccountItems(items) {
+  const newItems = new Map(items.map(item => [String(item.id), item]));
+  accountItems = [...newItems.values(), ...accountItems.filter(entry => !newItems.has(String(entry.id)))];
   filteredAccountItems = getFilteredAccountItems("");
   setCounterText(accountsTotalCount, accountItems.length);
   applyAccountsFilter();
@@ -2784,7 +2787,11 @@ function resetBatchForm(options = {}) {
   const preserveSiteSelection = options.preserveSiteSelection === true;
   const preserveAutoModel = options.preserveAutoModel === true;
   const keepResponseMessage = options.keepResponseMessage === true;
-  if (!preserveSiteSelection) batchCreatedAccountIds = [];
+  if (!preserveSiteSelection) {
+    batchCreatedAccountIds = [];
+    sipImportForm.reset();
+    sipImportStatus.textContent = "";
+  }
   if (!preserveAutoModel) {
     hideMenu(batchModelAutoMenu, batchModelAutoInput);
     batchModelAutoActiveIndex = -1;
@@ -4186,6 +4193,81 @@ deviceForm.addEventListener("reset", () => {
   }
 });
 
+async function createSipAccounts(sipAccountPayloads, forceBatch = false) {
+  const requestBody = !forceBatch && sipAccountPayloads.length === 1
+    ? sipAccountPayloads[0]
+    : { accounts: sipAccountPayloads };
+  const response = await apiFetch("/api/accounts", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(requestBody)
+  });
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(data.message || "SIP account request failed.");
+  }
+
+  const createdEntries = Array.isArray(data.created)
+    ? data.created
+    : data.payload
+      ? [{ payload: data.payload, requestBody: data.requestBody }]
+      : [];
+  const createdAccounts = createdEntries
+    .map((entry) => normalizeCreatedAccount(entry.payload, entry.requestBody))
+    .filter((item) => item.id || item.username);
+
+  return { data, createdAccounts };
+}
+
+function assignCreatedBatchAccounts(createdAccounts) {
+  const items = createdAccounts.filter(item => item.id);
+  if (!items.length) return;
+  mergeAccountItems(items);
+  batchCreatedAccountIds = [...new Set([...batchCreatedAccountIds, ...items.map(item => item.id)])];
+  batchRows.querySelectorAll(".batch-row").forEach(assignNextBatchAccount);
+  validateBatchRows();
+  updateBatchReadyCount();
+}
+
+sipImportForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  if (batchSaveButton.disabled) return;
+  const file = sipImportForm.elements.workbook.files[0];
+  const button = sipImportForm.querySelector('[type="submit"]');
+  const user = currentUser;
+  button.disabled = true;
+  batchSaveButton.disabled = true;
+  sipImportStatus.textContent = "Reading workbook...";
+  try {
+    if (!/\.xlsx?$/i.test(file.name)) throw new Error("Select an XLS or XLSX file.");
+    await loadSites();
+    const site = findSiteItemById(getSelectedBatchSiteId());
+    if (!site) throw new Error("Choose a Batch Site from the list first.");
+    const xlsx = await import("/vendor/xlsx.js");
+    const accounts = readSipWorkbook(xlsx, await file.arrayBuffer(), site,
+      sipImportForm.elements.fallbackPassword.value, MAX_BATCH_ROWS);
+    if (currentUser !== user) return;
+    if (site.siteId !== getSelectedBatchSiteId()) throw new Error("Batch Site changed. Check the site and retry.");
+    sipImportStatus.textContent = "Creating " + accounts.length + " SIP accounts...";
+    const { data, createdAccounts } = await createSipAccounts(accounts, true);
+    if (currentUser !== user) return;
+    assignCreatedBatchAccounts(createdAccounts);
+    sipImportForm.reset();
+    const missingIds = data.created.length - createdAccounts.filter(item => item.id).length;
+    const warning = data.partial || missingIds ? " Only accounts with returned IDs were assigned, in order. Device positions may have shifted." : "";
+    sipImportStatus.textContent = data.message + (missingIds ? " Missing account IDs: " + missingIds + "." : "") +
+      warning + " Review each device's SIP selection before saving.";
+  } catch (error) {
+    sipImportStatus.textContent = error.message;
+  } finally {
+    button.disabled = false;
+    batchSaveButton.disabled = false;
+  }
+});
+
 sipAccountForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   sipAccountSaveButton.disabled = true;
@@ -4193,45 +4275,11 @@ sipAccountForm.addEventListener("submit", async (event) => {
 
   try {
     const sipAccountPayloads = buildSipAccountPayloads();
-    const requestBody = sipAccountPayloads.length === 1
-      ? sipAccountPayloads[0]
-      : { accounts: sipAccountPayloads };
-    const response = await apiFetch("/api/accounts", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify(requestBody)
-    });
-    const data = await response.json();
-
-    if (!response.ok) {
-      throw new Error(data.message || "SIP account request failed.");
-    }
-
-    const createdEntries = Array.isArray(data.created)
-      ? data.created
-      : data.payload
-        ? [{ payload: data.payload, requestBody: data.requestBody }]
-        : [];
-    const createdAccounts = createdEntries
-      .map((entry) => normalizeCreatedAccount(entry.payload, entry.requestBody))
-      .filter((item) => item.id || item.username);
-
+    const { data, createdAccounts } = await createSipAccounts(sipAccountPayloads);
     if (sipAccountModalContext.source === "multiple") {
-      createdAccounts.forEach((item) => {
-        if (item.id) mergeAccountItem(item);
-      });
-      batchCreatedAccountIds = [...new Set([...batchCreatedAccountIds, ...createdAccounts.map((item) => String(item.id || "")).filter(Boolean)])];
-      batchRows.querySelectorAll(".batch-row").forEach(assignNextBatchAccount);
-      validateBatchRows();
-      updateBatchReadyCount();
-    }
-
-    if (createdAccounts.length > 1 || sipAccountPayloads.length > 1) {
-      await loadAccounts("", { forceReload: true });
-    } else if (createdAccounts[0]?.id) {
-      mergeAccountItem(createdAccounts[0]);
+      assignCreatedBatchAccounts(createdAccounts);
+    } else if (sipAccountPayloads.length === 1 && createdAccounts[0]?.id) {
+      mergeAccountItems(createdAccounts);
     } else {
       await loadAccounts("", { forceReload: true });
     }
@@ -4412,6 +4460,7 @@ batchForm.addEventListener("keydown", (event) => {
 });
 
 async function submitBatchForm() {
+  if (batchSaveButton.disabled) return;
   const validation = validateBatchRows();
 
   if (validation.populatedRowCount === 0) {

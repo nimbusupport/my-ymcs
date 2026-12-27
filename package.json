@@ -14,6 +14,7 @@
     "check:ymcs:devices": "node src/scripts/checkYmcsConnection.js devices"
   },
   "dependencies": {
+    "@e965/xlsx": "^0.20.3",
     "dotenv": "^17.2.3"
   }
 }

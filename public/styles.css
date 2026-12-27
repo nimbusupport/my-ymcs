@@ -1277,6 +1277,28 @@ button {
   margin-top: 0;
 }
 
+#sip-import summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+#sip-import-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+#sip-template {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.sip-actions {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 .drawer-tool-actions {
   display: flex;
   justify-content: flex-start;
