@@ -6,6 +6,7 @@ export const sipHeaders = [
 ];
 
 const normalize = value => String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+const normalizeHeader = value => normalize(value).replace(/^\*\s*/, "");
 
 export function readSipWorkbook(xlsx, bytes, site, fallbackPassword, limit) {
   const book = xlsx.read(bytes, { sheets: 0, cellHTML: false });
@@ -14,9 +15,10 @@ export function readSipWorkbook(xlsx, bytes, site, fallbackPassword, limit) {
   const range = xlsx.utils.decode_range(sheet["!ref"]);
   if (range.e.c > 255 || range.e.r > 10000) throw new Error("Use the SIP template and remove unused rows and columns.");
   const rows = xlsx.utils.sheet_to_json(sheet, { header: 1, raw: false, blankrows: true });
-  const header = rows.findIndex(row => row.some(normalize));
-  if (header < 0) throw new Error("The first worksheet is empty.");
-  const columns = rows[header].map(normalize);
+  const header = rows.findIndex(row => row.some(value => normalizeHeader(value) === "register name"));
+  if (header < 0) throw new Error("Missing column: Register Name");
+  const columns = rows[header].map(normalizeHeader);
+  const requirePorts = rows[header].some(value => normalize(value).startsWith("*"));
   for (const name of ["Register Name", "User Name", "Server Address 1"]) {
     if (!columns.includes(normalize(name))) throw new Error("Missing column: " + name);
   }
@@ -27,6 +29,9 @@ export function readSipWorkbook(xlsx, bytes, site, fallbackPassword, limit) {
     const get = name => String(row[columns.indexOf(normalize(name))] ?? "").trim();
     const fail = message => { throw new Error("Excel row " + (range.s.r + header + i + 2) + ": " + message); };
     if (accounts.length >= limit) fail("Import up to " + limit + " accounts at a time.");
+    if (get("Password") === "ChangeMe!123") {
+      fail("Replace the example password or clear it to use the form password.");
+    }
     const path = get("Site").split("/").map(normalize).filter(Boolean);
     if (path.length && get("Site") !== site.siteId &&
         (path.at(-1) !== normalize(site.name) ||
@@ -42,6 +47,8 @@ export function readSipWorkbook(xlsx, bytes, site, fallbackPassword, limit) {
     if (!get("Register Name") || !get("User Name") || !get("Server Address 1")) {
       fail("Register Name, User Name and Server Address 1 are required.");
     }
+    if (requirePorts && !get("Port 1")) fail("Port 1 is required.");
+    if (requirePorts && get("Server Address 2") && !get("Port 2")) fail("Port 2 is required for Server Address 2.");
     accounts.push({
       siteId: site.siteId, registerName: get("Register Name"), username: get("User Name"),
       label: get("Label"), displayName: get("Display Name"), remark: get("Describe"), password,

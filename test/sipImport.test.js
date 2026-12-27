@@ -14,18 +14,39 @@ function parse(rows, type = "xlsx", password = "fallback", limit = 100) {
   return readSipWorkbook(xlsx, xlsx.write(book, { type: "array", bookType: type }), site, password, limit);
 }
 
-test("downloadable template imports only the filled SIP rows", () => {
+test("single-sheet template requires replacing the example password and imports the edited row", () => {
   const bytes = readFileSync(new URL("../public/sip-accounts-template.xlsx", import.meta.url));
-  assert.throws(() => readSipWorkbook(xlsx, bytes, site, "test", 100), /No SIP accounts/);
+  assert.throws(() => readSipWorkbook(xlsx, bytes, site, "test", 100), /example password/);
   const book = xlsx.read(bytes);
+  assert.deepEqual(book.SheetNames, ["SIP"]);
   const sheet = book.Sheets.SIP;
-  assert.deepEqual(xlsx.utils.sheet_to_json(sheet, { header: 1, blankrows: false })[0], sipHeaders);
-  xlsx.utils.sheet_add_aoa(sheet, [["001", "001", "", "", "example.org"]], { origin: "B3" });
+  const notes = sheet.A1.v.split("\n\n");
+  assert.equal(notes[0], "Note:");
+  assert.deepEqual(notes.slice(1).map(line => line.slice(0, 2)), ["1.", "2.", "3.", "4.", "5."]);
+  assert.deepEqual(xlsx.utils.sheet_to_json(sheet, { header: 1, blankrows: false })[1], [
+    "Site", "*Register Name", "*User Name", "*Password", "Label", "Display Name",
+    "*Server Address 1", "*Port 1", ...sipHeaders.slice(7)
+  ]);
+  assert.equal(sheet.D3.v, "ChangeMe!123");
+  xlsx.utils.sheet_add_aoa(sheet, [[site.name, "001", "001", "edited-password", "Desk", "Office", "example.org", 5070]], { origin: "A3" });
   const filled = xlsx.write(book, { type: "array", bookType: "xlsx" });
-  assert.deepEqual(readSipWorkbook(xlsx, filled, site, "test", 100).map(a => a.username), ["001"]);
+  const accounts = readSipWorkbook(xlsx, filled, site, "test", 100);
+  assert.deepEqual(accounts.map(a => a.username), ["001"]);
+  assert.equal(accounts[0].password, "edited-password");
+  assert.equal(accounts[0].label, "Desk");
+  assert.equal(accounts[0].displayName, "Office");
+  assert.deepEqual(accounts[0].sipServer1, { host: "example.org", port: "5070" });
 });
 
 for (const type of ["xls", "xlsx"]) {
+  test(type + " skips instruction rows and checks ports in starred templates", () => {
+    const rows = [["Note"], ["Fill in the required fields"], ["*Register Name", "*User Name", "*Password", "*Server Address 1", "*Port 1", "Server Address 2", "Port 2"]];
+    const account = ["001", "001", "test", "example.org"];
+    assert.throws(() => parse([...rows, account], type), /row 4.*Port 1/);
+    assert.throws(() => parse([...rows, [...account, 5060, "backup"]], type), /row 4.*Port 2/);
+    assert.equal(parse([...rows, [...account, 5060]], type)[0].username, "001");
+  });
+
   test(type + " accepts the YMCS layout, preserves order and text extensions", () => {
     const headers = sipHeaders.map(name => name.replaceAll(" ", "   "));
     const result = parse([headers, row, [], ["", "002", "002", "Office", "Desk", "host", "", "host2", 5061, 0, "", "", "", "", "remark"]], type);
